@@ -32,7 +32,9 @@ PROGS = $(BUILD_BASE)/rt-latency $(BUILD_BASE)/timer-jitter \
         $(BUILD_BASE)/teardown-span \
         $(BUILD_BASE)/pte-span \
         $(BUILD_BASE)/irq-latency \
-        $(BUILD_BASE)/gpio-latency
+        $(BUILD_BASE)/gpio-latency \
+        $(BUILD_BASE)/counter-calib \
+        $(BUILD_BASE)/cache-probe
 SRCS = latency.c timer-jitter.c pi-inversion-xfail.c lkl-gate.c lkl-measure.c \
        lkl-native-test.c lkl-multi-test.c lkl-fsd-read-test.c lkl-supervisor.c \
        lkl-stale-handle-test.c lkl-contain-test.c lkl-runmask.c \
@@ -43,8 +45,10 @@ SRCS = latency.c timer-jitter.c pi-inversion-xfail.c lkl-gate.c lkl-measure.c \
        monotonic-time.c rr-fairness.c sporadic-budget.c logger-restart.c \
        preempt-latency.c mutex-wake.c mutex-uncontended.c icount-gate.c ipc-contention.c \
        ist-drain-load.c teardown-span.c pte-span.c \
-       irq-latency.c gpio-latency.c
-OBJS = $(SRCS:%.c=$(OBJDIR)/%.o)
+       irq-latency.c gpio-latency.c counter-calib.c \
+       cache-probe.c
+OBJS = $(SRCS:%.c=$(OBJDIR)/%.o) $(OBJDIR)/counter-loop.o \
+       $(OBJDIR)/cache-probe-icode.o
 
 all: $(PROGS)
 
@@ -52,6 +56,25 @@ $(OBJDIR)/%.o: %.c
 	@mkdir -p $(@D)
 	$(msg) CC $@
 	$(Q)$(CC) $(CPPFLAGS) $(CFLAGS) $(DEPFLAGS) -c -o $@ $<
+
+$(OBJDIR)/%.o: %.S
+	@mkdir -p $(@D)
+	$(msg) AS $@
+	$(Q)$(CC) $(filter -march=% -mabi=%,$(CFLAGS)) -nostdinc $(DEPFLAGS) -c -o $@ $<
+
+$(BUILD_BASE)/counter-calib: $(OBJDIR)/counter-calib.o $(OBJDIR)/counter-loop.o \
+        $(CRT0_O) $(LIBC_SO)
+	@mkdir -p $(@D)
+	$(msg) LD $@
+	$(Q)$(LD) -nostdlib -o $@ $(CRT0_O) $(OBJDIR)/counter-calib.o \
+	    $(OBJDIR)/counter-loop.o $(LIBC_SO)
+
+$(BUILD_BASE)/cache-probe: $(OBJDIR)/cache-probe.o $(OBJDIR)/cache-probe-icode.o \
+        $(CRT0_O) $(LIBC_SO)
+	@mkdir -p $(@D)
+	$(msg) LD $@
+	$(Q)$(LD) -nostdlib -o $@ $(CRT0_O) $(OBJDIR)/cache-probe.o \
+	    $(OBJDIR)/cache-probe-icode.o $(LIBC_SO)
 
 $(BUILD_BASE)/rt-latency: $(OBJDIR)/latency.o $(CRT0_O) $(LIBC_SO)
 	@mkdir -p $(@D)

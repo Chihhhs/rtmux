@@ -139,6 +139,8 @@ INSTALL_BIN = syscall_testing \
               auxv-probe \
               auxv-probe-static \
               rt-latency/rt-latency \
+              rt-latency/counter-calib \
+              rt-latency/cache-probe \
               rt-latency/timer-jitter \
               rt-latency/pi-inversion-xfail \
               rt-latency/lkl-gate \

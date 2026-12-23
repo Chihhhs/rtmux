@@ -27,6 +27,7 @@ rtmux_crash_iterations=5000
 rtmux_soak_seconds=0
 rtmux_soak_interval=60
 rtmux_slow_reap=
+rtmux_fixture=
 preempt_latency_args=
 rt_abuse_args=
 if read cmdline < /sys/cmdline; then
@@ -40,6 +41,8 @@ if read cmdline < /sys/cmdline; then
             rtmux.soak_seconds=*) rtmux_soak_seconds=${arg#rtmux.soak_seconds=} ;;
             rtmux.soak_interval=*) rtmux_soak_interval=${arg#rtmux.soak_interval=} ;;
             rtmux.slow_reap=*) rtmux_slow_reap=${arg#rtmux.slow_reap=} ;;
+            # One fixture argument per token, in order.
+            rtmux.fixture=*) rtmux_fixture="$rtmux_fixture ${arg#rtmux.fixture=}" ;;
             # The host audits late wakes against its own scheduling
             # (scripts/vcpu-steal.py).
             rtmux.host_audit=1) preempt_latency_args=--host-audit rt_abuse_args=--host-audit ;;
@@ -859,6 +862,22 @@ if test "$rtmux_run" = "serial-unblock"; then
     sleep 1
     exec /bin/sh -i
 fi
+
+# Milk-V Duo 256M measurement modes (scripts/milkv-duo/run.sh); $rtmux_fixture
+# holds the fixture's arguments.
+case "$rtmux_run" in
+counter-calib|cache-probe)
+    echo "RTMux $rtmux_run: BEGIN"
+    if /bin/$rtmux_run $rtmux_fixture; then
+        echo "RTMux $rtmux_run: PASS"
+    else
+        echo "RTMux $rtmux_run: FAIL"
+    fi
+    shutdown -h
+    sleep 1
+    exec /bin/sh -i
+    ;;
+esac
 
 # SiFive GPIO pin-IRQ delegation fixture. On QEMU virt there is no sifive,gpio0,
 # so the probe reports a clean UNSUPPORTED skip and exits 0; on a SiFive board
