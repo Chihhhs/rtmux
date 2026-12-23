@@ -202,7 +202,7 @@ int em_event(tracebuf_t *);
 
 /* Per-kcall cost: the dispatcher brackets the handler and emits the span in one
  * exit event, keeping the ring's lock outside the window. The span is in
- * cpu_clock_ticks() (time CSR), which qtimeptr->cycles_per_sec converts.
+ * cpu_stamp(), which cpu_stamp_rate converts (the trace_clock boot line).
  *
  * _TRACE_KCALL_ARMED is the one mask load (num < __KSYS_BAD is already checked,
  * so it is in range). pid and tid are taken before the clock starts, because a
@@ -219,15 +219,15 @@ int em_event(tracebuf_t *);
 #define _TRACE_KCALL_PID(thp) \
     (((thp) && (thp)->process) ? (uint32_t) (thp)->process->pid : 0U)
 #define _TRACE_KCALL_TID(thp) (((thp)) ? (uint32_t) (thp)->tid + 1U : 0U)
-#define _TRACE_KCALL_TICKS(armed) ((armed) ? cpu_clock_ticks() : 0ULL)
+#define _TRACE_KCALL_TICKS(armed) ((armed) ? cpu_stamp() : 0ULL)
 
 /* A nonzero t0 means the mask was set at entry, so a call running when tracing
  * was turned on is skipped; add_trace_event() handles tracing turned off.
  */
-#define _TRACE_KCALL_EMIT(pid, tid, num, t0)                                 \
-    do {                                                                     \
-        if (t0)                                                              \
-            trace_emit_kcall((pid), (tid), (num), cpu_clock_ticks() - (t0)); \
+#define _TRACE_KCALL_EMIT(pid, tid, num, t0)                           \
+    do {                                                               \
+        if (t0)                                                        \
+            trace_emit_kcall((pid), (tid), (num), cpu_stamp() - (t0)); \
     } while (0)
 
 #else

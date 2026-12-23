@@ -19,6 +19,7 @@ import math
 import re
 
 CYCLES_PER_SEC_RE = re.compile(r"init_qtime:\s+.*\bcycles_per_sec=(\d+)\b")
+TRACE_CLOCK_RE = re.compile(r"trace_clock:\s+unit=(?:cycle|time)\s+rate=(\d+)\b")
 
 
 def parse_u32(text):
@@ -27,27 +28,32 @@ def parse_u32(text):
 
 
 def read_cycles_per_sec(path):
-    """Recover the guest timebase from the boot log, or 0 if absent.
+    """Recover the rate of the trace stamps from the boot log, or 0 if absent.
+
+    The trace_clock line names the counter cpu_stamp() reads and its rate, and
+    wins wherever it is; a log without one is in units of the timebase.
 
     Zero means "leave durations in raw ticks": cycles_to_ns below passes them
     through, which keeps the parsers usable on a log with no init_qtime line.
     """
+    timebase = 0
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
+            match = TRACE_CLOCK_RE.search(line)
+            if match and int(match.group(1)) > 0:
+                return int(match.group(1))
             match = CYCLES_PER_SEC_RE.search(line)
-            if match:
-                cycles_per_sec = int(match.group(1))
-                if cycles_per_sec > 0:
-                    return cycles_per_sec
-    return 0
+            if match and not timebase:
+                timebase = int(match.group(1))
+    return timebase
 
 
 def cycles_to_ns(cycles, cycles_per_sec):
     """Scale a tick count to nanoseconds; identity when the rate is unknown.
 
-    The counter must be the one cycles_per_sec describes. On RISC-V that is the
-    time CSR, which the kernel reads through cpu_clock_ticks(); clock_cycles()
-    reads the separate cycle CSR and its deltas must not be scaled here.
+    The counter must be the one cycles_per_sec describes: for trace stamps, the
+    one read_cycles_per_sec() found, which is the cycle CSR on a kernel booted
+    with rtmux.cycles=1 and the time CSR otherwise.
     """
     if not cycles_per_sec:
         return cycles

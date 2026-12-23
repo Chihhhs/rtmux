@@ -182,6 +182,24 @@ static inline void cpu_icache_sync(void)
     __asm__ volatile("fence.i" ::: "memory");
 }
 
+/* Instrumentation stamp: the cycle CSR when booted with rtmux.cycles=1, else
+ * the time CSR. Deltas convert to time through cpu_stamp_rate, never through
+ * qtimeptr->cycles_per_sec, which describes cpu_clock_ticks() only.
+ */
+extern int cpu_stamp_cycles;    /* set once by init_cpu() */
+extern uint64_t cpu_stamp_rate; /* Hz; 0 until init_cpu() */
+
+static inline uint64_t cpu_stamp(void)
+{
+    uint64_t v;
+
+    if (cpu_stamp_cycles)
+        __asm__ volatile("rdcycle %0" : "=r"(v));
+    else
+        __asm__ volatile("rdtime %0" : "=r"(v));
+    return v;
+}
+
 static inline void interrupt_lock(struct intrspin *__spin)
 {
     interrupt_disable();

@@ -104,7 +104,7 @@ void irqoff_open(int class)
     unsigned cpu = get_cpunum();
 
     irqoff_class[cpu] = class;
-    irqoff_start[cpu] = cpu_clock_ticks();
+    irqoff_start[cpu] = cpu_stamp();
 }
 
 /* Called from kspinlock_unlock on the outermost release, before SIE is on. */
@@ -117,7 +117,7 @@ void irqoff_close(void)
 
     if (!start)
         return;
-    cyc = cpu_clock_ticks() - start;
+    cyc = cpu_stamp() - start;
 
     /* floor(log2(cyc)) by shifting; the freestanding kernel does not link the
      * libgcc __clzdi2 that __builtin_clzll would pull in.
@@ -178,7 +178,7 @@ static unsigned irqoff_p99_bucket(const uint32_t *hist, uint64_t n)
  */
 void nonpreempt_report(void)
 {
-    uint64_t cps = qtimeptr->cycles_per_sec;
+    uint64_t cps = cpu_stamp_rate; /* the unit irqoff_open/close stamp in */
     unsigned cpu;
     static int warmed;
     static unsigned report_seq;

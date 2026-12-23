@@ -91,7 +91,7 @@ static uint32_t get_time_off(int init)
         memset(ts, 0, sizeof(ts));
 #endif
     lsb = ts[cpu].bits[_TRACE_CLOCK_LSB];
-    ts[cpu].timestamp = cpu_clock_ticks();
+    ts[cpu].timestamp = cpu_stamp();
 #if CONFIG_PROCESSORS_MAX > 1 && defined(CONFIG_INSTRUMENTATION)
     ts[cpu].timestamp -= pcpu_array[cpu].pc_clockcycles_offset;
 #endif
