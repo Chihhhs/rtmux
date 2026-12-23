@@ -866,7 +866,12 @@ fi
 # Milk-V Duo 256M measurement modes (scripts/milkv-duo/run.sh); $rtmux_fixture
 # holds the fixture's arguments.
 case "$rtmux_run" in
-counter-calib|cache-probe)
+counter-calib|cache-probe|gpio-loopback)
+    if test "$rtmux_run" = "gpio-loopback"; then
+        /sbin/logger
+        /sbin/virtio-mmio
+        /sbin/virtio-mmio --register-boot
+    fi
     echo "RTMux $rtmux_run: BEGIN"
     if /bin/$rtmux_run $rtmux_fixture; then
         echo "RTMux $rtmux_run: PASS"

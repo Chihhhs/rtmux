@@ -196,6 +196,13 @@ static const bootstrap_cap_grant_t bootstrap_cap_manifest[] = {
         .priv_caps = RTMUX_PRIV_CAP_IRQ,
         .flags = BOOTSTRAP_GRANT_STEADY_STATE,
     },
+    /* The GPIO loopback of the Milk-V Duo 256M. */
+    {
+        .server = "gpio-loopback",
+        .exec_path = "/bin/gpio-loopback",
+        .priv_caps = RTMUX_PRIV_CAP_IRQ,
+        .flags = BOOTSTRAP_GRANT_STEADY_STATE,
+    },
 };
 
 static int manifest_fail(const char **diag, const char *why, int error)
