@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+# RTMux is freely redistributable under the Apache License. See the file
+# "LICENSE" for information on usage and redistribution of this file.
+#
+# SPDX-License-Identifier: Apache-2.0
+"""Test run.sh against a fake board: a pty that plays U-Boot and the guest.
+
+The fake hub closes the pty and opens another behind the same path, as a USB
+adapter does when its hub loses power. No hardware and no guest is involved.
+"""
+
+import os
+import pty
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import tty
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SHA_K, SHA_I = "a" * 64, "b" * 64
+KSIZE, ISIZE = 1000, 2000
+
+
+class Board(threading.Thread):
+    def __init__(self, tmp, fault):
+        super().__init__(daemon=True)
+        self.tmp, self.fault = tmp, fault
+        self.serial = os.path.join(tmp, "tty")
+        self.master = None
+        self.commands = []
+        self.stop = False
+        self.plug()
+
+    def plug(self):
+        self.master, slave = pty.openpty()
+        tty.setraw(slave)
+        link = self.serial + ".new"
+        os.symlink(os.ttyname(slave), link)
+        os.rename(link, self.serial)
+        self.slave = slave
+
+    def say(self, s):
+        os.write(self.master, s.replace("\n", "\r\n").encode())
+
+    def line(self):
+        """One line of input, echoed as U-Boot does."""
+        buf = b""
+        while not buf.endswith(b"\n"):
+            buf += os.read(self.master, 1)
+        self.say(buf.decode())
+        return buf.decode().strip()
+
+    def run(self):
+        while not self.stop:
+            if os.path.exists(os.path.join(self.tmp, "cycle")):
+                os.unlink(os.path.join(self.tmp, "cycle"))
+                old = self.master, self.slave
+                os.unlink(self.serial)
+                for fd in old:
+                    os.close(fd)
+                time.sleep(0.2)
+                self.plug()
+                time.sleep(0.3)
+                try:
+                    self.boot()
+                except OSError:
+                    pass
+            time.sleep(0.02)
+
+    def boot(self):
+        self.say("U-Boot 2021.10\nHit any key to stop autoboot:  1 ")
+        while os.read(self.master, 1) != b" ":
+            pass
+        self.say("\nsoph# ")
+        env = {"rtmux_args": ""}
+        while True:
+            full = self.line()
+            cmd = full.split("; echo RC")[0]
+            self.commands.append(cmd)
+            rc = 0
+            m = re.match(r"fatload mmc 0 \S+ (\S+)", cmd)
+            if m:
+                size = {"kernel.bin": KSIZE, "initramfs.cpio": ISIZE}.get(
+                    m.group(1).split("/")[-1], 100
+                )
+                if self.fault == "short" and "initramfs" in cmd:
+                    size -= 1
+                if self.fault == "nofile" and "kernel" in cmd:
+                    rc = 1
+                    self.say("** Unable to read file **\n")
+                else:
+                    self.say(f"{size} bytes read in 12 ms\n")
+            elif cmd.startswith("mw.l"):
+                m = re.fullmatch(r"mw\.l 0x(\w+) 0x(\w+); md\.l 0x(\w+) 1", cmd)
+                self.say(f"{int(m.group(3), 16):08x}: {int(m.group(2), 16):08x}      ....\n")
+            elif cmd.startswith("env import"):
+                env["rtmux_args"] = "-Dsbi --limit-ram=160M"
+            elif cmd.startswith("setenv rtmux_args"):
+                tok = re.search(r'\$\{rtmux_args\} (.*)"', cmd).group(1)
+                env["rtmux_args"] += " " + tok
+            elif cmd.startswith("booti"):
+                return self.guest(env["rtmux_args"])
+            n = re.search(r"echo RC(\d+)=", full)
+            if n:
+                self.say(f"RC{n.group(1)}={rc}\n")
+            self.say("soph# ")
+
+    def guest(self, args):
+        f = self.fault
+        mode = re.search(r"rtmux\.run=(\S+)", args).group(1)
+        self.say(f"Starting kernel ...\nBoot command line: {args}\n")
+        self.say("scounteren=2\n" if f == "scounteren" else "scounteren=3f\n")
+        build = "c" * 12 if f == "build" else SHA_K[:12]
+        self.say(f"image: config=R0 build={build}\n")
+        self.say(f"RTMux {mode}: BEGIN\n")
+        if f == "twice":
+            self.say(f"RTMux {mode}: BEGIN\n")
+        if f == "reboot":
+            self.say("U-Boot 2021.10\nHit any key to stop autoboot:  1 ")
+        if f == "crash":
+            self.say("=== CRASH DUMP ===\n")
+        if f in ("reboot", "crash", "hang"):
+            return
+        if mode == "tm-port-test":
+            self.say("STATUS\tcreate\t0\nSTATUS\tresume\t1\n")
+        if f == "case":
+            self.say("CASE edge FAIL\n")
+        self.say(f"RTMux {mode}: {'FAIL' if f == 'fail' else 'PASS'}\n")
+
+
+def images(tmp):
+    path = os.path.join(tmp, "images.tsv")
+    with open(path, "w") as f:
+        f.write("config\tfile\tload\tsize\tsha256\n")
+        f.write(f"-\tfip.bin\t-\t1\t{'d' * 64}\n")
+        f.write(f"R0\tR0/kernel.bin\t0x80200000\t{KSIZE}\t{SHA_K}\n")
+        f.write(f"R0\tR0/initramfs.cpio\t0x88000000\t{ISIZE}\t{SHA_I}\n")
+    return path
+
+
+WIRING = """header_pin\tpad\tbank\tbit\tdirection\tmux_register\tmux_value\tbase\tplic_irq
+1\tA\t0\t28\tout\t0x1000\t0x3\t0x3020000\t60
+2\tB\t0\t29\tin\t0x1004\t0x3\t0x3020000\t60
+"""
+
+
+def case(name, want, reason="", fault=None, extra=(), boots=1, timeout=20):
+    with tempfile.TemporaryDirectory() as tmp:
+        hub = os.path.join(tmp, "hub")
+        with open(hub, "w") as f:
+            f.write("#!/bin/sh\n")
+            f.write("exit 1\n" if fault == "hub" else f': >"{tmp}/cycle"\n')
+        os.chmod(hub, 0o755)
+        board = Board(tmp, fault)
+        board.start()
+        out = os.path.join(tmp, "out")
+        env = dict(
+            os.environ, SERIAL=board.serial, HUB="-l 1-1 -p 2", UHUBCTL=hub,
+            IMAGES_TSV=images(tmp), EVIDENCE=os.path.join(tmp, "ev"),
+        )
+        os.mkdir(os.path.join(tmp, "ev"))
+        if name != "no wiring":
+            with open(os.path.join(tmp, "ev", "wiring.tsv"), "w") as f:
+                f.write(WIRING)
+        cmd = [os.path.join(HERE, "run.sh"), "--mode", "rt-board", "--out", out]
+        cmd += ["--boots", str(boots), "--timeout", str(timeout), *extra]
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=120)
+        board.stop = True
+        text = r.stdout + r.stderr
+        errs = []
+        if r.returncode != want:
+            errs.append(f"exit {r.returncode}, wanted {want}")
+        if reason not in text:
+            errs.append(f"no {reason!r} in the output")
+        ran = name not in ("bad argument", "unknown config", "unknown mode", "no wiring")
+        if ran:
+            logs = [f"boot-{i}.log" for i in range(1, boots + 1)]
+            if not all(os.path.getsize(os.path.join(out, x)) for x in logs):
+                errs.append("a boot log is missing or empty")
+            with open(os.path.join(tmp, "ev", "manifest.tsv")) as f:
+                rows = f.read().splitlines()
+            if len(rows) != 2 or len(set(x.count("\t") for x in rows)) != 1:
+                errs.append("the manifest has no well-formed row")
+        if name == "pass" and not errs:
+            again = subprocess.run(cmd, env=env, capture_output=True, text=True)
+            if again.returncode != 2 or "already holds" not in again.stderr:
+                errs.append("a rerun into the same directory was not refused")
+            with open(os.path.join(out, "boot-1.log")) as f:
+                log = f.read()
+            for tok in ("rtmux.cycles=1 rtmux.hpm=1 rtmux.x=1",
+                        "rtmux.fixture=--out=28 rtmux.fixture=--in=29 "
+                        "rtmux.fixture=--base=0x3020000 rtmux.fixture=--irq=60",
+                        "00001000: 00000003", "00001004: 00000003",
+                        "rtmux.fixture=--a rtmux.fixture=b"):
+                if tok not in log:
+                    errs.append(f"{tok!r} did not reach the guest")
+        if name == "status rows" and not errs:
+            with open(os.path.join(out, "status.tsv")) as f:
+                if f.read() != "create\t0\nresume\t1\n":
+                    errs.append("status.tsv does not hold the rows")
+        if name == "test pins" and not errs:
+            with open(os.path.join(out, "boot-1.log")) as f:
+                if "rtmux.fixture=--irq=60" not in f.read():
+                    errs.append("the pins did not reach the guest")
+        print(f"{'ok  ' if not errs else 'FAIL'} {name}" + "".join(f"; {e}" for e in errs))
+        if errs:
+            print(text)
+        return not errs
+
+
+def dry_run_order():
+    """tm-all: 24 boots, each test three times, the order fixed by the seed."""
+    def plan(seed):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, IMAGES_TSV=images(tmp), EVIDENCE=tmp)
+            with open(os.path.join(tmp, "wiring.tsv"), "w") as f:
+                f.write(WIRING)
+            r = subprocess.run(
+                [os.path.join(HERE, "run.sh"), "--mode", "tm-all", "--boots", "3",
+                 "--seed", seed, "--out", tmp + "/x", "--dry-run"],
+                env=env, capture_output=True, text=True)
+            return re.findall(r"^run: boot \d+: (\S+)$", r.stdout, re.M)
+
+    a, b, c = plan("1"), plan("1"), plan("2")
+    ok = len(a) == 24 and a == b and a != c and all(a.count(x) == 3 for x in a)
+    print(f"{'ok  ' if ok else 'FAIL'} tm-all order")
+    return ok
+
+
+def main():
+    ok = [
+        case("pass", 0, "pass", boots=3,
+             extra=("--bootarg", "rtmux.x=1", "--fixture-arg", "--a", "--fixture-arg", "b")),
+        case("fail line", 1, "fail", fault="fail"),
+        case("case fail under pass", 1, "CASE", fault="case"),
+        case("hang", 2, "timeout", fault="hang", timeout=6),
+        case("crash", 2, "crash", fault="crash"),
+        case("reboot", 2, "unexpected reboot", fault="reboot"),
+        case("wrong image", 2, "wrong image", fault="build"),
+        case("two begins", 2, "2 BEGIN", fault="twice"),
+        case("counters closed", 2, "scounteren", fault="scounteren"),
+        case("short load", 2, "images.tsv says", fault="short"),
+        case("missing file", 2, "command failed", fault="nofile"),
+        case("hub error", 2, "uhubctl failed", fault="hub"),
+        case("bad argument", 2, "would change", extra=("--bootarg", "a;b")),
+        case("unknown config", 2, "not on the card", extra=("--config", "R9")),
+        case("unknown mode", 2, "not a mode", extra=("--mode", "nosuch")),
+        case("no wiring", 2, "wiring.tsv"),
+        case("status rows", 0, "pass", boots=2, extra=("--mode", "tm-port-test")),
+        case("test pins", 0, "pass", extra=("--mode", "tm-interrupt-preemption")),
+        dry_run_order(),
+    ]
+    print(f"run-test: {'PASS' if all(ok) else 'FAIL'} ({sum(ok)}/{len(ok)})")
+    return 0 if all(ok) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -50,6 +50,13 @@ if read cmdline < /sys/cmdline; then
     done
 fi
 
+# The configuration and kernel this initramfs was built with
+# (scripts/milkv-duo/build.sh); run.sh checks it against the image it loaded.
+if test -e /image.id; then
+    read image_id < /image.id
+    echo "image: $image_id"
+fi
+
 # suite ARGS: one run of the suite binary with ARGS, or rtmux.laps of them in
 # this boot when rtmux.laps is set (syscall_testing --laps N ARGS prints a
 # "lap=<n> PASS" line per lap). Every suite mode goes through here, so --laps
@@ -882,6 +889,33 @@ counter-calib|cache-probe|gpio-loopback)
     sleep 1
     exec /bin/sh -i
     ;;
+rt-board)
+    # Every board fixture that exists so far, except teardown-span. Status 3
+    # means the kernel or machine cannot run it (cache-probe needs an
+    # instrumented kernel). counter-calib goes first, before any driver whose
+    # interrupts it would not count.
+    echo "RTMux rt-board: BEGIN"
+    board_result=PASS
+    for board_case in counter-calib cache-probe gpio-loopback; do
+        board_args=
+        if test "$board_case" = "gpio-loopback"; then
+            /sbin/logger
+            /sbin/virtio-mmio
+            /sbin/virtio-mmio --register-boot
+            board_args=$rtmux_fixture
+        fi
+        /bin/$board_case $board_args
+        case $? in
+            0) echo "CASE $board_case PASS" ;;
+            3) echo "CASE $board_case SKIP" ;;
+            *) echo "CASE $board_case FAIL"; board_result=FAIL ;;
+        esac
+    done
+    echo "RTMux rt-board: $board_result"
+    shutdown -h
+    sleep 1
+    exec /bin/sh -i
+    ;;
 tm-basic|tm-cooperative|tm-preemptive|tm-interrupt|tm-interrupt-preemption|\
 tm-message|tm-synchronization|tm-memory|tm-port-test|tm-capacity)
     # Thread-Metric, in images built with TM_ROOT.
@@ -900,6 +934,15 @@ tm-message|tm-synchronization|tm-memory|tm-port-test|tm-capacity)
     else
         echo "RTMux $rtmux_run: FAIL no fixture in this image"
     fi
+    shutdown -h
+    sleep 1
+    exec /bin/sh -i
+    ;;
+tm-*|cost-calib|lock-probe|tickless-active|tickless-deadlines|stimer-check|notify-depth)
+    # Dispatched above once its fixture exists. Refused here, since an unknown
+    # mode would boot to a login and hold the board until the timeout.
+    echo "RTMux $rtmux_run: BEGIN"
+    echo "RTMux $rtmux_run: FAIL no fixture in this image"
     shutdown -h
     sleep 1
     exec /bin/sh -i

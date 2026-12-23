@@ -229,6 +229,7 @@ ifeq ($(CONFIG_LKL_SERVERS),y)
 endif
 	$(Q)$(MAKE) -C userland install
 	$(Q)$(MAKE) -C tests/userland install
+	$(Q)$(if $(IMAGE_ID),printf '%s\n' "$(IMAGE_ID)" > $(INITRAMFS_DIR)/image.id,:)
 	$(msg) BINLIST $(INITRAMFS_DIR)/bin.list
 	$(Q)LC_ALL=C ls -A $(INITRAMFS_DIR)/bin > $(INITRAMFS_DIR)/bin.list
 ifeq ($(CONFIG_USR_IN_INITRAMFS),y)
