@@ -41,6 +41,13 @@ NAMESPACE_ROUNDTRIP_TARGETS = namespace-roundtrip
 NAMESPACE_ROUNDTRIP_CLEAN   = clean-namespace-roundtrip
 endif
 
+ifneq ($(wildcard thread-metric/Makefile),)
+.PHONY: thread-metric
+thread-metric:
+	$(Q)$(MAKE) -C thread-metric
+THREAD_METRIC_TARGETS = thread-metric
+endif
+
 SYNC_IGNORE = $(BUILD_BASE)/sync-ignore
 SLOW_SERVER = $(BUILD_BASE)/slow-server
 NO_SYSCHAN = $(BUILD_BASE)/no-syschan
@@ -56,7 +63,8 @@ PRELOAD_PROBE = $(BUILD_BASE)/preload-probe.so
 all: $(PROG) $(CRYPTTEST) $(PROBE) $(PROBE_PLAIN) $(PROBE_SETGID) $(PRELOAD_PROBE) \
      $(SYNC_IGNORE) $(SLOW_SERVER) $(NO_SYSCHAN) $(AUXV_PROBE) $(AUXV_PROBE_STATIC) \
      $(VI_SAVE_RESET) $(RT_LATENCY_TARGETS) \
-     $(LOCK_RANK_STRESS_TARGETS) $(NAMESPACE_ROUNDTRIP_TARGETS)
+     $(LOCK_RANK_STRESS_TARGETS) $(NAMESPACE_ROUNDTRIP_TARGETS) \
+     $(THREAD_METRIC_TARGETS)
 
 $(OBJDIR)/%.o: %.c test.h
 	@mkdir -p $(@D)
@@ -188,6 +196,7 @@ install: all
 		cp $(BUILD_BASE)/$$src $$dst || exit 1; \
 		$(STRIP) --strip-unneeded $$dst || exit 1; \
 	done
+	$(Q)$(if $(THREAD_METRIC_TARGETS),$(MAKE) -C thread-metric install,:)
 	$(Q)chmod 4755 $(INITRAMFS_DIR)/bin/setuid-probe
 	$(Q)chmod 2755 $(INITRAMFS_DIR)/bin/setgid-probe
 	$(Q)mkdir -p $(INITRAMFS_DIR)/lib

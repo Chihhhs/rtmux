@@ -47,6 +47,8 @@ HELPERS = {
 
 # Targets CI deliberately does not run, with the reason.
 WAIVERS = {
+    "check-thread-metric": "needs a Thread-Metric tree (TM_ROOT); the CI lane comes with task W",
+    "check-thread-metric-port": "as check-thread-metric",
     "host-sanitize": "host sanitizer build does not compile yet (kernel/xfer/length.c)",
     "host-fuzz": "libFuzzer campaign, run on demand rather than per push",
     "host-tools": "build step for the host tests, which CI runs through host-tests",

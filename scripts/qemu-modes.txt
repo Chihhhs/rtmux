@@ -127,3 +127,13 @@ tracelogger-lkl-netd
 tracelogger-lkl-netd-default    # waived: its trace has no per-kernel-call rows, which check-lkl-trace requires of every mode; it needs its own assertions first
 tracelogger-pi
 version-skew
+tm-basic    # waived: needs a Thread-Metric tree (TM_ROOT); run by make check-thread-metric
+tm-capacity    # waived: needs a Thread-Metric tree (TM_ROOT); run by make check-thread-metric
+tm-cooperative    # waived: needs a Thread-Metric tree (TM_ROOT); run by make check-thread-metric
+tm-interrupt    # waived: needs a Thread-Metric tree (TM_ROOT); run by make check-thread-metric
+tm-interrupt-preemption    # waived: needs a Thread-Metric tree (TM_ROOT); run by make check-thread-metric
+tm-memory    # waived: needs a Thread-Metric tree (TM_ROOT); run by make check-thread-metric
+tm-message    # waived: needs a Thread-Metric tree (TM_ROOT); run by make check-thread-metric
+tm-port-test    # waived: needs a Thread-Metric tree (TM_ROOT); run by make check-thread-metric-port
+tm-preemptive    # waived: needs a Thread-Metric tree (TM_ROOT); run by make check-thread-metric
+tm-synchronization    # waived: needs a Thread-Metric tree (TM_ROOT); run by make check-thread-metric

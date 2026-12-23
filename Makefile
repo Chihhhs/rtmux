@@ -918,6 +918,24 @@ check-rt-extra: check-qemu-deps $(AUTOCONF_H) $(VER_FILE) startup initramfs
 	$(msg) CHECK "extra realtime modes"
 	$(call run-qemu-modes,$(RT_EXTRA_MODES),$(QEMU_BOOT_TIMEOUT))
 
+# The Thread-Metric benchmark (tests/userland/thread-metric) for correctness only:
+# the tests' own checks and exit status. Its counts under QEMU mean nothing.
+THREAD_METRIC_MODES = tm-basic tm-cooperative tm-preemptive tm-interrupt \
+                      tm-interrupt-preemption tm-message tm-synchronization \
+                      tm-memory tm-capacity
+.PHONY: check-thread-metric check-thread-metric-port thread-metric-root
+thread-metric-root:
+	$(Q)test -n "$(TM_ROOT)" || { echo "TM_ROOT=<Thread-Metric tree> is needed" >&2; exit 2; }
+check-thread-metric check-thread-metric-port: export CPUS = 1
+check-thread-metric check-thread-metric-port: export TM_TEST_DURATION = 1
+check-thread-metric check-thread-metric-port: export TM_TEST_CYCLES = 3
+check-thread-metric: thread-metric-root check-qemu-deps $(AUTOCONF_H) $(VER_FILE) startup initramfs
+	$(msg) CHECK "Thread-Metric"
+	$(call run-qemu-modes,$(THREAD_METRIC_MODES),$(QEMU_BOOT_TIMEOUT))
+check-thread-metric-port: thread-metric-root check-qemu-deps $(AUTOCONF_H) $(VER_FILE) startup initramfs
+	$(msg) CHECK "Thread-Metric port"
+	$(call run-qemu-modes,tm-port-test,$(QEMU_BOOT_TIMEOUT))
+
 check-irq-modes: check-qemu-deps $(AUTOCONF_H) $(VER_FILE) startup initramfs
 	$(msg) CHECK "interrupt notification modes"
 	$(call run-qemu-modes,$(IRQ_MODES),$(QEMU_BOOT_TIMEOUT))

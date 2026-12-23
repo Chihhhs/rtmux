@@ -196,10 +196,18 @@ static const bootstrap_cap_grant_t bootstrap_cap_manifest[] = {
         .priv_caps = RTMUX_PRIV_CAP_IRQ,
         .flags = BOOTSTRAP_GRANT_STEADY_STATE,
     },
-    /* The GPIO loopback of the Milk-V Duo 256M. */
+    /* The GPIO loopback of the Milk-V Duo 256M, and the Thread-Metric test that
+     * takes its interrupts from it (only in images built with TM_ROOT).
+     */
     {
         .server = "gpio-loopback",
         .exec_path = "/bin/gpio-loopback",
+        .priv_caps = RTMUX_PRIV_CAP_IRQ,
+        .flags = BOOTSTRAP_GRANT_STEADY_STATE,
+    },
+    {
+        .server = "tm-interrupt-preemption",
+        .exec_path = "/bin/tm-interrupt-preemption",
         .priv_caps = RTMUX_PRIV_CAP_IRQ,
         .flags = BOOTSTRAP_GRANT_STEADY_STATE,
     },

@@ -882,6 +882,28 @@ counter-calib|cache-probe|gpio-loopback)
     sleep 1
     exec /bin/sh -i
     ;;
+tm-basic|tm-cooperative|tm-preemptive|tm-interrupt|tm-interrupt-preemption|\
+tm-message|tm-synchronization|tm-memory|tm-port-test|tm-capacity)
+    # Thread-Metric, in images built with TM_ROOT.
+    if test "$rtmux_run" = "tm-interrupt-preemption"; then
+        /sbin/logger
+        /sbin/virtio-mmio
+        /sbin/virtio-mmio --register-boot
+    fi
+    echo "RTMux $rtmux_run: BEGIN"
+    if test -x "/bin/$rtmux_run"; then
+        if /bin/$rtmux_run $rtmux_fixture; then
+            echo "RTMux $rtmux_run: PASS"
+        else
+            echo "RTMux $rtmux_run: FAIL"
+        fi
+    else
+        echo "RTMux $rtmux_run: FAIL no fixture in this image"
+    fi
+    shutdown -h
+    sleep 1
+    exec /bin/sh -i
+    ;;
 esac
 
 # SiFive GPIO pin-IRQ delegation fixture. On QEMU virt there is no sifive,gpio0,

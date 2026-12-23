@@ -39,6 +39,7 @@ that file (via cpiofs, fail-closed) at boot for the provenance check. See
 | gpio-latency | /bin/gpio-latency | GPIO IRQ endpoint | IRQ | boot cpio image, GPIO fixture | QEMU regression mode | generated | withholds SYSTEM, VM, PTE, IPC, CRED, DEBUG, PROCESS, PA, NOTIFICATION, THREAD, TIME, TRACE, SCHED |
 | preempt-latency | /bin/preempt-latency | preemption IRQ fixture endpoint | IRQ | boot cpio image, preemption fixture | QEMU regression mode | generated | withholds SYSTEM, VM, PTE, IPC, CRED, DEBUG, PROCESS, PA, NOTIFICATION, THREAD, TIME, TRACE, SCHED |
 | gpio-loopback | /bin/gpio-loopback | GPIO loopback IRQ endpoint | IRQ | boot cpio image, Milk-V Duo fixture | board mode | generated | withholds SYSTEM, VM, PTE, IPC, CRED, DEBUG, PROCESS, PA, NOTIFICATION, THREAD, TIME, TRACE, SCHED |
+| tm-interrupt-preemption | /bin/tm-interrupt-preemption | Thread-Metric IRQ endpoint | IRQ | boot cpio image, only when built with TM_ROOT | QEMU regression mode | generated | withholds SYSTEM, VM, PTE, IPC, CRED, DEBUG, PROCESS, PA, NOTIFICATION, THREAD, TIME, TRACE, SCHED |
 | teardown-span | /bin/teardown-span | interrupt-release timing probe | IRQ | boot cpio image, teardown timing fixture | QEMU regression mode | generated | withholds SYSTEM, VM, PTE, IPC, CRED, DEBUG, PROCESS, PA, NOTIFICATION, THREAD, TIME, TRACE, SCHED |
 
 Run `make check-boot-manifest` after changing this table, the bootstrap grant
