@@ -416,6 +416,18 @@ static int find_boot_devices(struct rtmux_resource_handle *handles,
                             RTMUX_DEVICE_SIFIVE_GPIO, irq->irq.vector);
     }
 
+    /* Every bank: the fixture asks for the one its pins are on by base. */
+    dev = NULL;
+    while (found < max_handles && (dev = hwinfo_find_device("dw-gpio", dev))) {
+        hwi_tag *loc = hwinfo_find_tag_after(dev, HWI_TAG_NAME_location);
+        hwi_tag *irq = hwinfo_find_tag_after(dev, HWI_TAG_NAME_irq);
+
+        if (loc && irq && loc->location.base <= (uint64_t) INT64_MAX &&
+            irq->irq.vector <= (uint32_t) INT_MAX)
+            ADD_BOOT_HANDLE(loc->location.base, 0x1000, RTMUX_DEVICE_DW_GPIO,
+                            irq->irq.vector);
+    }
+
     dev = hwinfo_find_device("riscv-iommu", NULL);
     if (dev && found < max_handles) {
         hwi_tag *loc = hwinfo_find_tag_after(dev, HWI_TAG_NAME_location);

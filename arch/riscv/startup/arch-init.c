@@ -85,6 +85,26 @@ static struct fdt_dev {
 } hwi_ctx, fdt_devices[MAX_FDT_DEVICES];
 static unsigned num_fdt_devices;
 
+/* #address-cells / #size-cells that each open node sets for its children, by
+ * depth (root 1); DT spec defaults 2 and 1. Properties precede subnodes, so a
+ * parent's values are final before its first child opens.
+ */
+#define FDT_CELL_DEPTH 8U
+static struct {
+    unsigned addr, size;
+} hwi_cells[FDT_CELL_DEPTH + 1];
+static unsigned hwi_depth;
+
+/* A DesignWare GPIO bank keeps reg on the controller and interrupts on its
+ * port child: the bank waiting for its port, and the depth it opened at.
+ */
+#define DW_GPIO_COMPAT "snps,dw-apb-gpio"
+#define DW_GPIO_PORT_COMPAT "snps,dw-apb-gpio-port"
+static struct fdt_dev *hwi_gpio_bank;
+static unsigned hwi_gpio_depth;
+
+static bool hwinfo_publishable(const char *compatible);
+
 static void hwinfo_handle_property(const char *prop,
                                    void *data,
                                    const unsigned datalen)
@@ -99,12 +119,28 @@ static void hwinfo_handle_property(const char *prop,
         hwi_ctx.compatible[n] = '\0';
     }
 
-    /* Assumes #address-cells=2, #size-cells=2 (QEMU virt). */
-    if (!strcmp(prop, "reg") && datalen >= 16) {
-        hwi_ctx.base =
-            ((uint64_t) ENDIAN_RET32(cells[0]) << 32) | ENDIAN_RET32(cells[1]);
-        hwi_ctx.size =
-            ((uint64_t) ENDIAN_RET32(cells[2]) << 32) | ENDIAN_RET32(cells[3]);
+    if (hwi_depth <= FDT_CELL_DEPTH && datalen == sizeof(uint32_t)) {
+        if (!strcmp(prop, "#address-cells"))
+            hwi_cells[hwi_depth].addr = ENDIAN_RET32(cells[0]);
+        else if (!strcmp(prop, "#size-cells"))
+            hwi_cells[hwi_depth].size = ENDIAN_RET32(cells[0]);
+    }
+
+    /* A child address without a size (cpus, an I2C bus) is not MMIO. */
+    if (!strcmp(prop, "reg") && hwi_depth > 1 &&
+        hwi_depth <= FDT_CELL_DEPTH + 1) {
+        unsigned ac = hwi_cells[hwi_depth - 1].addr;
+        unsigned sc = hwi_cells[hwi_depth - 1].size;
+
+        if (ac >= 1 && ac <= 2 && sc >= 1 && sc <= 2 &&
+            datalen >= (ac + sc) * sizeof(uint32_t)) {
+            uint64_t v[2] = {0, 0};
+
+            for (unsigned i = 0; i < ac + sc; i++)
+                v[i >= ac] = (v[i >= ac] << 32) | ENDIAN_RET32(cells[i]);
+            hwi_ctx.base = v[0];
+            hwi_ctx.size = v[1];
+        }
     }
 
     /* The system IOMMU publishes several IRQs: keep a bounded list. */
@@ -131,39 +167,58 @@ static void hwinfo_handle_property(const char *prop,
     }
 }
 
-/* Keep the node just parsed if it has "compatible" and "reg", and start the
- * next one empty.
+/* Keep the node just parsed if init_hwinfo publishes it and it has "reg", and
+ * start the next one empty. A board DTB has far more than MAX_FDT_DEVICES
+ * nodes, so the others are not kept.
  */
 static void hwinfo_commit_node(void)
 {
     if (hwi_ctx.compatible[0] && hwi_ctx.base &&
-        num_fdt_devices < MAX_FDT_DEVICES)
-        fdt_devices[num_fdt_devices++] = hwi_ctx;
+        hwinfo_publishable(hwi_ctx.compatible) &&
+        num_fdt_devices < MAX_FDT_DEVICES) {
+        fdt_devices[num_fdt_devices] = hwi_ctx;
+        if (!strcmp(hwi_ctx.compatible, DW_GPIO_COMPAT)) {
+            hwi_gpio_bank = &fdt_devices[num_fdt_devices];
+            hwi_gpio_depth = hwi_depth;
+        }
+        num_fdt_devices++;
+    } else if (hwi_gpio_bank && hwi_depth == hwi_gpio_depth + 1 &&
+               !strcmp(hwi_ctx.compatible, DW_GPIO_PORT_COMPAT) &&
+               !hwi_gpio_bank->irq_count) {
+        memcpy(hwi_gpio_bank->irq, hwi_ctx.irq, sizeof(hwi_ctx.irq));
+        hwi_gpio_bank->irq_count = hwi_ctx.irq_count;
+    }
     memset(&hwi_ctx, 0, sizeof(hwi_ctx));
 }
-
-static const char *hwinfo_prev_node;
 
 static void hwinfo_prop_cb(const char *node,
                            const char *prop,
                            void *data,
                            const unsigned datalen)
 {
-    /* A changed node name commits the previous node. */
-    if (node != hwinfo_prev_node && hwinfo_prev_node)
-        hwinfo_commit_node();
-    hwinfo_prev_node = node;
+    (void) node;
     hwinfo_handle_property(prop, data, datalen);
 }
 
+/* A node's own properties end where its first child opens or it closes. */
 static void hwinfo_node_cb(const char *name)
 {
     (void) name;
-    if (hwinfo_prev_node)
-        hwinfo_commit_node();
-    else
-        memset(&hwi_ctx, 0, sizeof(hwi_ctx));
-    hwinfo_prev_node = NULL;
+    hwinfo_commit_node();
+    hwi_depth++;
+    if (hwi_depth <= FDT_CELL_DEPTH) {
+        hwi_cells[hwi_depth].addr = 2;
+        hwi_cells[hwi_depth].size = 1;
+    }
+}
+
+static void hwinfo_end_node_cb(void)
+{
+    hwinfo_commit_node();
+    if (hwi_gpio_bank && hwi_depth == hwi_gpio_depth)
+        hwi_gpio_bank = NULL;
+    if (hwi_depth)
+        hwi_depth--;
 }
 
 /* Publish d as device name with its MMIO window. */
@@ -181,12 +236,14 @@ static unsigned hwinfo_add_mmio(const char *name,
  * The sifive UART is not 8250-compatible: a distinct name for
  * dev-serial-sifive. The goldfish RTC alarm is a self-triggerable real IRQ for
  * the section 15 unified-wait fixture (the kernel reads the RTC only at boot);
- * the sifive GPIO is for the gpio-latency fixture (absent on QEMU virt).
+ * the sifive GPIO is for the gpio-latency fixture (absent on QEMU virt). The
+ * DesignWare GPIO is matched exactly: its port child shares the prefix.
  */
 static const struct {
     const char *prefix;
     const char *name;
     const char *kind;
+    bool exact;
 } hwinfo_simple[] = {
     {"ns16550", "ns16550", "serial"},
     {"sifive,fu540-c000-uart", "sifive-uart", "serial"},
@@ -196,21 +253,46 @@ static const struct {
     {"sifive,gpio0", "sifive-gpio", "gpio"},
     {"sifive,fu540-c000-gpio", "sifive-gpio", "gpio"},
     {"sifive,fu740-c000-gpio", "sifive-gpio", "gpio"},
+    {DW_GPIO_COMPAT, "dw-gpio", "gpio", .exact = true},
 };
+
+/* Index of compatible in hwinfo_simple[], or NUM_ELTS(hwinfo_simple). */
+static unsigned hwinfo_simple_index(const char *compatible)
+{
+    unsigned k;
+
+    for (k = 0; k < NUM_ELTS(hwinfo_simple); k++) {
+        const char *pfx = hwinfo_simple[k].prefix;
+
+        if (hwinfo_simple[k].exact ? !strcmp(compatible, pfx)
+                                   : !strncmp(compatible, pfx, strlen(pfx)))
+            break;
+    }
+    return k;
+}
+
+static bool hwinfo_publishable(const char *compatible)
+{
+    return hwinfo_simple_index(compatible) < NUM_ELTS(hwinfo_simple) ||
+           !strncmp(compatible, "virtio,mmio", 11) ||
+           !strncmp(compatible, "riscv,iommu", 11);
+}
 
 void init_hwinfo(void)
 {
     unsigned root_off, bus_off, dev_off;
 
     num_fdt_devices = 0;
-    hwinfo_prev_node = NULL;
+    hwi_depth = 0;
+    hwi_gpio_bank = NULL;
     memset(&hwi_ctx, 0, sizeof(hwi_ctx));
 
     fdt_handle_node_cb = hwinfo_node_cb;
+    fdt_handle_end_node_cb = hwinfo_end_node_cb;
     fdt_handle_property_cb = hwinfo_prop_cb;
     parse_fdt(NULL);
-    hwinfo_commit_node();
     fdt_handle_node_cb = NULL;
+    fdt_handle_end_node_cb = NULL;
     fdt_handle_property_cb = NULL;
 
     root_off = 0; /* root "hw" is always at offset 0 */
@@ -221,12 +303,8 @@ void init_hwinfo(void)
     for (unsigned i = 0; i < num_fdt_devices; i++) {
         struct fdt_dev *d = &fdt_devices[i];
         unsigned irq0 = d->irq_count ? d->irq[0] : HWI_ILLEGAL_VECTOR;
-        unsigned k;
+        unsigned k = hwinfo_simple_index(d->compatible);
 
-        for (k = 0; k < NUM_ELTS(hwinfo_simple); k++)
-            if (!strncmp(d->compatible, hwinfo_simple[k].prefix,
-                         strlen(hwinfo_simple[k].prefix)))
-                break;
         if (k < NUM_ELTS(hwinfo_simple)) {
             dev_off = hwinfo_add_mmio(hwinfo_simple[k].name, d, bus_off);
             if (d->irq_count)
