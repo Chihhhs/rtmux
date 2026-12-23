@@ -319,6 +319,11 @@ void init_hwinfo(void)
 /* Boot time was read by read_rtc_boot_time() before the MMU was on. */
 void init_qtime(void)
 {
+    extern unsigned fdt_cpu_nodes, fdt_cpu_sstc;
+    extern bool timer_use_sstc;
+    extern bool sstc_probe(void);
+    bool sstc_listed;
+
     set_syspage_section(&lsp.qtime, sizeof(struct qtime_entry));
     systime_t *qtp = lsp.qtime.p;
     struct timebase tb;
@@ -338,6 +343,17 @@ void init_qtime(void)
     qtp->intr = 5; /* S-mode timer interrupt vector */
     qtp->epoch = 1970;
     qtp->flags = 0;
+
+    /* Sstc on every hart, and the firmware let this one use it: the timer
+     * deadline is a CSR write, not an SBI call. The device tree alone is not
+     * enough, since the firmware may not have enabled it (menvcfg.STCE).
+     */
+    sstc_listed = fdt_cpu_nodes && fdt_cpu_sstc == fdt_cpu_nodes;
+    timer_use_sstc = sstc_listed && sstc_probe();
+    if (sstc_listed && !timer_use_sstc)
+        kprintf("%s: sstc listed but the stimecmp write trapped\n", __func__);
+    kprintf("%s: timer=%s timebase=%lu\n", __func__,
+            timer_use_sstc ? "sstc" : "sbi", (unsigned long) kopt.timebase_freq);
 
     if (rtc_boot_time) {
         qtp->boot_time = rtc_boot_time;

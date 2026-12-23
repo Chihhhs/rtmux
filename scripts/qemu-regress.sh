@@ -805,6 +805,12 @@ Options:
                     fdt-cpu-status (disables cpu@1 in the QEMU DTB, once with
                     status before mmu-type and once after, and requires the
                     kernel to withhold that hart yet pass irq-notify),
+                    timebase-24mhz (a DTB timebase of 24 MHz, which does not
+                    divide 10^9: the kernel must boot to login with the
+                    multiply-shift conversion),
+                    sstc-unusable (a DTB that lists sstc on a CPU without it:
+                    the stimecmp probe must trap, be caught, and choose the
+                    SBI timer),
                     no-plic (QEMU virt with aia=aplic-imsic, which has no PLIC;
                     the kernel must say so and start init, and dev-nvme's
                     interrupt attach must fail with EINVAL),
@@ -1481,6 +1487,53 @@ setup_fdt_cpu_status_or_skip()
     build_patched_dtb "$FDT_CPU_DTB" "$FDT_CPU_DTS" patch_fdt_cpu_status_dts \
         1 "$where" || fixture_unsupported "cannot build cpu status DTB fixture"
     export EMU_QEMU_OPTS="${base:+$base }-dtb $FDT_CPU_DTB"
+}
+
+# patch_fdt_timebase_dts IN OUT HZ: set timebase-frequency to HZ. QEMU's counter
+# still runs at 10 MHz, so the kernel's clock runs slow by the ratio; the check
+# is that the conversion and the timers work at a rate that does not divide 10^9.
+patch_fdt_timebase_dts()
+{
+    local hz
+    hz="$(printf '0x%x' "$3")"
+    sed -E "s/^([[:space:]]*timebase-frequency = <)0x[0-9a-f]+(>;)/\1${hz}\2/" \
+        "$1" >"$2" && grep -q "timebase-frequency = <${hz}>" "$2"
+}
+
+# setup_fdt_timebase_or_skip HZ: point the guest at a DTB with that timebase.
+setup_fdt_timebase_or_skip()
+{
+    FDT_TB_DTB="$(mktemp /tmp/rtmux-fdt-tb-dtb.XXXXXX)"
+    FDT_TB_DTS="$(mktemp /tmp/rtmux-fdt-tb-dts.XXXXXX)"
+    build_patched_dtb "$FDT_TB_DTB" "$FDT_TB_DTS" patch_fdt_timebase_dts "$1" ||
+        fixture_unsupported "cannot build timebase DTB fixture"
+    export EMU_QEMU_OPTS="${EMU_QEMU_OPTS:+$EMU_QEMU_OPTS }-dtb $FDT_TB_DTB"
+}
+
+# setup_sstc_unusable_or_skip: the DTB QEMU generates for a CPU with Sstc, on a
+# CPU without it: the cpu nodes list sstc but a stimecmp write is an illegal
+# instruction, as when the firmware did not enable it. The kernel's probe must
+# catch the trap and choose the SBI timer. QEMU's OpenSBI reads the same DTB, so
+# it writes stimecmp itself on the first SBI timer call and fails: the mode ends
+# at the kernel's choice, and what it proves is that the probe trapped and was
+# recovered instead of crashing the boot.
+setup_sstc_unusable_or_skip()
+{
+    FDT_TB_DTB="$(mktemp /tmp/rtmux-fdt-sstc-dtb.XXXXXX)"
+    FDT_TB_DTS="$(mktemp /tmp/rtmux-fdt-sstc-dts.XXXXXX)"
+    build_patched_dtb "$FDT_TB_DTB" "$FDT_TB_DTS" cp ||
+        fixture_unsupported "cannot build sstc DTB fixture"
+    export EMU_QEMU_OPTS="${EMU_QEMU_OPTS:+$EMU_QEMU_OPTS }-cpu rv64,sstc=off -dtb $FDT_TB_DTB"
+}
+
+# check_timer_path LOG PATH [HZ]: the boot log names the timer path (and the
+# timebase) the kernel chose.
+check_timer_path()
+{
+    local log="$1" path="$2" hz="${3:-}"
+
+    require_log_patterns "$log" "timer path" \
+        "init_qtime: timer=${path} timebase=${hz:-[0-9]+}[[:space:]]*\$"
 }
 
 # patch_fdt_resv_dts IN OUT: add a /memreserve/ entry and a /reserved-memory
@@ -2289,6 +2342,28 @@ case "$MODE" in
         CPUS=10
         export CPUS
         [ "$MODE" = "smp-sparse-harts" ] && setup_fdt_sparse_harts_or_skip
+        ;;
+    timebase-24mhz)
+
+        # T5.7: a timebase of 24 MHz, which does not divide 10^9. The tick to
+        # nanosecond conversion and the timer deadlines must still boot.
+        BEGIN_MARKER='Boot command line:'
+        PASS_MARKER='^login:'
+        PASS_GREP=-E
+        FAIL_MARKER='=== END CRASH DUMP ==='
+        MODE_ARG=''
+        setup_fdt_timebase_or_skip 24000000
+        ;;
+    sstc-unusable)
+
+        # The device tree lists sstc but the hart does not take stimecmp: the
+        # kernel must fall back to the SBI timer rather than crash.
+        BEGIN_MARKER='Boot command line:'
+        PASS_MARKER='init_qtime: timer=sbi timebase='
+        PASS_GREP=-F
+        FAIL_MARKER='=== END CRASH DUMP ==='
+        MODE_ARG=''
+        setup_sstc_unusable_or_skip
         ;;
     fdt-reserved-memory)
 
@@ -4349,6 +4424,15 @@ print(s.getsockname()[1])' 2>/dev/null) ||
             tail -n 160 "$log"
             return 1
         fi
+    fi
+
+    if [ "$MODE" = "timebase-24mhz" ]; then
+        check_timer_path "$log" '(sstc|sbi)' 24000000 || return 1
+    fi
+    if [ "$MODE" = "sstc-unusable" ]; then
+        check_timer_path "$log" sbi || return 1
+        require_log_patterns "$log" "sstc probe" \
+            'init_qtime: sstc listed but the stimecmp write trapped' || return 1
     fi
 
     if [ "$MODE" = "fdt-reserved-memory" ]; then

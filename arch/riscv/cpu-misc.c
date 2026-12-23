@@ -256,6 +256,56 @@ void halt(void)
 #define SBI_NO_DISPATCH_LOCK() ((void) 0)
 #endif
 
+/* Whether the deadline is a stimecmp write (Sstc) or an SBI call. Set once at
+ * boot, before another hart starts: every cpu node lists sstc and the boot hart
+ * took a stimecmp write (sstc_probe). A secondary hart probes itself before it
+ * goes alive and clears the flag if its write traps: the SBI call works on
+ * every hart, so a hart that already read the flag as set is not harmed.
+ */
+bool timer_use_sstc;
+bool sstc_probe(void);
+
+/* Write stimecmp on this hart and report whether it took: a device tree that
+ * lists sstc does not mean the firmware set menvcfg.STCE, and without it the
+ * write is an illegal instruction. stvec is pointed at a handler for the one
+ * write and then restored; the write is the all-ones deadline, which never
+ * fires. Interrupts are off and nothing else runs on the hart at boot.
+ */
+bool sstc_probe(void)
+{
+    uint64_t old, scratch, ok;
+
+    __asm__ volatile(
+        "la   %[scratch], 1f\n"
+        "csrrw %[old], stvec, %[scratch]\n"
+        "li   %[ok], 1\n"
+        "csrw 0x14d, %[max]\n" /* stimecmp */
+        "j    2f\n"
+        ".balign 4\n"
+        "1:\n"
+        "li   %[ok], 0\n"
+        "la   %[scratch], 2f\n"
+        "csrw sepc, %[scratch]\n"
+        "sret\n"
+        "2:\n"
+        "csrw stvec, %[old]\n"
+        : [old] "=&r"(old), [scratch] "=&r"(scratch), [ok] "=&r"(ok)
+        : [max] "r"(~(uint64_t) 0)
+        : "memory");
+    return ok;
+}
+
+/* Arm the next timer interrupt at the absolute time value. */
+static inline void timer_set_next(uint64_t when)
+{
+    if (__atomic_load_n(&timer_use_sstc, __ATOMIC_RELAXED)) {
+        w_stimecmp(when);
+        return;
+    }
+    SBI_NO_DISPATCH_LOCK();
+    sbi_set_timer(when);
+}
+
 /* The SBI call is made unconditionally: an "if old == 0, fire SBI" shortcut
  * races ipi_handler, which clears sip.SSIP before TAS-clearing ipicmds, and
  * would leave bits pending with no hardware notification. cpu is a logical CPU
@@ -435,6 +485,14 @@ void cpu_idle(unsigned cpu)
 #ifdef CONFIG_DEBUG_INJECT
         smp_inject_ap_crash(cpu);
 #endif
+        /* The firmware may have enabled Sstc on the boot hart only. Only on
+         * this first entry: cpu_idle is entered again on a reset stack, with
+         * interrupts possibly on and a deadline armed, and the probe parks
+         * stvec and writes the all-ones stimecmp.
+         */
+        if (__atomic_load_n(&timer_use_sstc, __ATOMIC_RELAXED) &&
+            !sstc_probe())
+            __atomic_store_n(&timer_use_sstc, false, __ATOMIC_RELAXED);
     }
 
     /* Flush before publishing pc_alive: cpu_tlb_flush_complete() skips harts
@@ -807,8 +865,7 @@ static void arch_timer_program_next(struct qtime_entry *qtp, int idle)
         /* Overdue: a bounded short delta, not a near-zero one (see below). */
         delta_ns = next > now ? next - now : TIMER_BACKLOG_DELTA_NS;
         atomic_or_64(&qtp->flags, QTIME_FLAG_TICKLESS);
-        SBI_NO_DISPATCH_LOCK();
-        sbi_set_timer(
+        timer_set_next(
             timebase_deadline(r_time(), timer_delta_cycles(qtp, delta_ns)));
         return;
     }
@@ -834,8 +891,7 @@ static void arch_timer_program_next(struct qtime_entry *qtp, int idle)
 
     /* qtp->flags is shared by every CPU: atomic RMW, not a plain store. */
     atomic_clr_64(&qtp->flags, QTIME_FLAG_TICKLESS);
-    SBI_NO_DISPATCH_LOCK();
-    sbi_set_timer(
+    timer_set_next(
         timebase_deadline(r_time(), timer_delta_cycles(qtp, delta_ns)));
 }
 

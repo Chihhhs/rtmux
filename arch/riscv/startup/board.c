@@ -71,6 +71,33 @@ static inline bool in_resv_child(void)
     return in_resv && fdt_depth == RESV_DEPTH + 1;
 }
 
+/* Sstc is used only when every cpu node lists it in riscv,isa-extensions:
+ * firmware that does not enable it makes a stimecmp write an illegal
+ * instruction, so the SBI timer stays the fallback for any hart without it.
+ */
+unsigned fdt_cpu_nodes;
+unsigned fdt_cpu_sstc;
+
+/* True if the NUL-separated string list has the string ext. */
+static bool fdt_strlist_has(const void *data, unsigned len, const char *ext)
+{
+    const char *p = data, *end = p + len;
+    size_t n = strlen(ext);
+
+    while (p < end) {
+        size_t l = 0;
+
+        while (p + l < end && p[l])
+            l++;
+        if (p + l == end) /* no terminating NUL: not a string */
+            break;
+        if (l == n && !memcmp(p, ext, n))
+            return true;
+        p += l + 1;
+    }
+    return false;
+}
+
 char cpu_isa_string[64]; /* riscv,isa (e.g., "rv64imafdch_zicsr_...") */
 char cpu_compatible[64]; /* compatible (e.g., "riscv" or "sifive,u74-mc") */
 
@@ -276,6 +303,7 @@ static void handle_node_early(const char *name)
                 break;
             p++;
         }
+        fdt_cpu_nodes++;
         pending_hart_valid = 1;
         pending_hart_id = id;
         pending_hart_depth = fdt_depth;
@@ -518,6 +546,9 @@ static void handle_property_early(const char *node,
                          data ? datalen : 0);
             pending_status_ok = !strcmp(pending_status, "okay") ||
                                 !strcmp(pending_status, "ok");
+        } else if (!strcmp(prop, "riscv,isa-extensions") && datalen > 0) {
+            if (fdt_strlist_has(data, datalen, "sstc"))
+                fdt_cpu_sstc++;
         } else if (!strcmp(prop, "riscv,isa") && !cpu_isa_string[0] &&
                    datalen > 0) {
             fdt_copy_str(cpu_isa_string, sizeof(cpu_isa_string), data, datalen);

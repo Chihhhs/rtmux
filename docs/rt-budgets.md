@@ -485,7 +485,8 @@ histogram-artifact: artifacts/rt/qemu-virt-rt-check.txt
 
 ### Timer tick model: one-shot expiry and the residual periodic tick
 
-The RISC-V per-hart timer is a one-shot comparator (mtimecmp via sbi_set_timer).
+The RISC-V per-hart timer is a one-shot comparator (stimecmp when Sstc is
+usable, otherwise mtimecmp via sbi_set_timer).
 On every reprogram the boot CPU computes the next timer-wheel deadline
 (timer_next_deadline) and trims the next interrupt down to it when it falls
 within one tick period, so a sleep, receive timeout, or absolute timer fires at
