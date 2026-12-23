@@ -1,0 +1,166 @@
+diff --git a/platform/generic/platform.c b/platform/generic/platform.c
+index 1df0280..55dcc5e 100644
+--- a/platform/generic/platform.c
++++ b/platform/generic/platform.c
+@@ -11,12 +11,17 @@
+ #include <platform_override.h>
+ #include <sbi/riscv_asm.h>
+ #include <sbi/sbi_bitops.h>
++#include <sbi/sbi_console.h>
++#include <sbi/sbi_csr_detect.h>
++#include <sbi/sbi_ecall.h>
++#include <sbi/sbi_error.h>
+ #include <sbi/sbi_hartmask.h>
+ #include <sbi/sbi_heap.h>
+ #include <sbi/sbi_platform.h>
+ #include <sbi/sbi_string.h>
+ #include <sbi/sbi_system.h>
+ #include <sbi/sbi_tlb.h>
++#include <sbi/sbi_trap.h>
+ #include <sbi_utils/cache/fdt_cmo_helper.h>
+ #include <sbi_utils/fdt/fdt_domain.h>
+ #include <sbi_utils/fdt/fdt_driver.h>
+@@ -29,6 +34,7 @@
+ #include <sbi_utils/serial/fdt_serial.h>
+ #include <sbi_utils/serial/semihosting.h>
+ #include <sbi_utils/timer/fdt_timer.h>
++#include <thead/c9xx_encoding.h>
+ 
+ /* List of platform override modules generated at compile time */
+ extern const struct fdt_driver *const platform_override_modules[];
+@@ -234,9 +240,135 @@ int generic_early_init(bool cold_boot)
+ 	return fdt_cmo_init(cold_boot);
+ }
+ 
++/*
++ * T-Head C906 counters, S-mode CLINT and prefetch control. The bit positions
++ * are those of the openc906 user manual and of aq_cp0_ext_csr.v.
++ */
++#define C906_MVENDORID		0x5b7
++#define C906_MXSTATUS_PMDU	BIT(10)
++#define C906_MXSTATUS_PMDS	BIT(11)
++#define C906_MXSTATUS_PMDM	BIT(13)
++#define C906_MXSTATUS_CLINTEE	BIT(17)
++#define C906_MHINT_DPLD		BIT(2)
++#define C906_MHINT_IPLD		BIT(8)
++#define C906_EVENT_ICACHE_MISS	0x02
++#define C906_EVENT_DCACHE_RMISS	0x0d
++#define C906_EVENT_INTOFF	0x24
++/* CY, TM, IR and HPM3 to HPM5. */
++#define C906_COUNTERS		0x3f
++
++#define SBI_EXT_C906		0x09C906A0
++#define SBI_EXT_C906_SET_PREFETCH	0
++#define SBI_EXT_C906_SET_CLINTEE	1
++#define SBI_EXT_C906_GET_MHINT		2
++
++/* Update a CSR that a core with this vendor ID may still lack. */
++static int c906_csr_update(unsigned long csr, unsigned long clear,
++			   unsigned long set, unsigned long *val)
++{
++	struct sbi_trap_info trap = {0};
++	unsigned long v;
++
++	/* The trap-safe accessors need the CSR number as a constant. */
++	if (csr == THEAD_C9XX_CSR_MXSTATUS)
++		v = csr_read_allowed(THEAD_C9XX_CSR_MXSTATUS, &trap);
++	else
++		v = csr_read_allowed(THEAD_C9XX_CSR_MHINT, &trap);
++	if (trap.cause)
++		return SBI_ENOTSUPP;
++
++	if (clear | set) {
++		v = (v & ~clear) | set;
++		if (csr == THEAD_C9XX_CSR_MXSTATUS)
++			csr_write_allowed(THEAD_C9XX_CSR_MXSTATUS, &trap, v);
++		else
++			csr_write_allowed(THEAD_C9XX_CSR_MHINT, &trap, v);
++		if (trap.cause)
++			return SBI_ENOTSUPP;
++		if (csr == THEAD_C9XX_CSR_MXSTATUS)
++			v = csr_read(THEAD_C9XX_CSR_MXSTATUS);
++		else
++			v = csr_read(THEAD_C9XX_CSR_MHINT);
++	}
++	*val = v;
++	return 0;
++}
++
++static int c906_ecall_handler(unsigned long extid, unsigned long funcid,
++			      struct sbi_trap_regs *regs,
++			      struct sbi_ecall_return *out)
++{
++	const unsigned long pld = C906_MHINT_IPLD | C906_MHINT_DPLD;
++
++	switch (funcid) {
++	case SBI_EXT_C906_SET_PREFETCH:
++		return c906_csr_update(THEAD_C9XX_CSR_MHINT, pld,
++				       regs->a0 ? pld : 0, &out->value);
++	case SBI_EXT_C906_SET_CLINTEE:
++		return c906_csr_update(THEAD_C9XX_CSR_MXSTATUS,
++				       C906_MXSTATUS_CLINTEE,
++				       regs->a0 ? C906_MXSTATUS_CLINTEE : 0,
++				       &out->value);
++	case SBI_EXT_C906_GET_MHINT:
++		return c906_csr_update(THEAD_C9XX_CSR_MHINT, 0, 0,
++				       &out->value);
++	default:
++		return SBI_ENOTSUPP;
++	}
++}
++
++static struct sbi_ecall_extension c906_ecall = {
++	.name		= "c906",
++	.extid_start	= SBI_EXT_C906,
++	.extid_end	= SBI_EXT_C906,
++	.handle		= c906_ecall_handler,
++};
++
++static int c906_final_init(bool cold_boot)
++{
++	unsigned long mxstatus;
++	int rc;
++
++	if (csr_read(CSR_MVENDORID) != C906_MVENDORID)
++		return 0;
++
++	/* Every mode counts, and the S-mode CLINT registers are live. */
++	rc = c906_csr_update(THEAD_C9XX_CSR_MXSTATUS,
++			     C906_MXSTATUS_PMDU | C906_MXSTATUS_PMDS |
++			     C906_MXSTATUS_PMDM,
++			     C906_MXSTATUS_CLINTEE, &mxstatus);
++	if (rc) {
++		/* A model without the CSR, such as QEMU's thead-c906. */
++		sbi_printf("c906: no MXSTATUS, counters left as they are\n");
++	} else {
++		csr_write(CSR_MCOUNTEREN, C906_COUNTERS);
++		csr_write(CSR_MHPMEVENT3, C906_EVENT_ICACHE_MISS);
++		csr_write(CSR_MHPMEVENT4, C906_EVENT_DCACHE_RMISS);
++		csr_write(CSR_MHPMEVENT5, C906_EVENT_INTOFF);
++		csr_write(CSR_MHPMCOUNTER3, 0);
++		csr_write(CSR_MHPMCOUNTER4, 0);
++		csr_write(CSR_MHPMCOUNTER5, 0);
++		/* mstatus_init() inhibits HPM3 and up until an SBI PMU start. */
++		csr_clear(CSR_MCOUNTINHIBIT, C906_COUNTERS & ~2UL);
++		sbi_printf("c906: mxstatus=%lx mcounteren=%lx mcountinhibit=%lx "
++			   "events=%lx,%lx,%lx\n", mxstatus,
++			   csr_read(CSR_MCOUNTEREN),
++			   csr_read(CSR_MCOUNTINHIBIT),
++			   csr_read(CSR_MHPMEVENT3), csr_read(CSR_MHPMEVENT4),
++			   csr_read(CSR_MHPMEVENT5));
++	}
++
++	return cold_boot ? sbi_ecall_register_extension(&c906_ecall) : 0;
++}
++
+ int generic_final_init(bool cold_boot)
+ {
+ 	void *fdt = fdt_get_address_rw();
++	int rc;
++
++	rc = c906_final_init(cold_boot);
++	if (rc)
++		return rc;
+ 
+ 	if (!cold_boot)
+ 		return 0;

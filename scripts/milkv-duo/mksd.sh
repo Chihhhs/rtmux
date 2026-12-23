@@ -111,7 +111,16 @@ if [ ! -d "$work/opensbi" ]; then
 fi
 [ "$(git -C "$work/opensbi" describe --tags)" = "$OPENSBI_TAG" ] ||
     die "$work/opensbi is not $OPENSBI_TAG"
-make -s -C "$work/opensbi" O="$work/opensbi-build" PLATFORM=generic LLVM=1 \
+# The tree is ours: back to the tag, then the C906 counter and S-mode timer patch.
+git -C "$work/opensbi" reset -q --hard "$OPENSBI_TAG"
+git -C "$work/opensbi" apply "$script_dir/opensbi/0001-c906-counters-stimer.patch" ||
+    die "the C906 patch does not apply to OpenSBI $OPENSBI_TAG"
+# clang 23 warns about two unused statics of v1.9, which builds with -Werror.
+cc=clang
+if echo 'int x;' | clang -Werror -Wno-error=unused-but-set-global -x c -c -o /dev/null - 2>/dev/null; then
+    cc="clang -Wno-error=unused-but-set-global"
+fi
+make -s -C "$work/opensbi" O="$work/opensbi-build" PLATFORM=generic LLVM=1 CC="$cc" \
     FW_FDT_PATH="$work/opensbi.dtb" >/dev/null
 fw=$work/opensbi-build/platform/generic/firmware/fw_dynamic.bin
 

@@ -38,6 +38,71 @@ static bool cmdline_has_icount(void)
 int cpu_stamp_cycles;
 uint64_t cpu_stamp_rate;
 
+/* T-Head C9xx. SXSTATUS mirrors MXSTATUS; the bit position is that of openc906
+ * aq_cp0_ext_csr.v and its user manual. SHINT reads as zero on that core, so
+ * MHINT comes from the firmware.
+ */
+#define THEAD_VENDOR_ID 0x5b7UL
+#define SXSTATUS_CLINTEE (1UL << 17)
+
+/* Vendor SBI extension of scripts/milkv-duo/opensbi/. Each call returns the
+ * CSR as it reads after the call.
+ */
+#define SBI_EXT_C906 0x09C906A0UL
+#define SBI_C906_SET_PREFETCH 0
+#define SBI_C906_SET_CLINTEE 1
+#define SBI_C906_GET_MHINT 2
+
+/* An SBI call whose value (a1) matters; returns the error (a0). */
+static long sbi_call_value(unsigned long ext,
+                           unsigned long fid,
+                           unsigned long arg,
+                           unsigned long *value)
+{
+    register unsigned long a0 __asm__("a0") = arg;
+    register unsigned long a1 __asm__("a1") = 0;
+    register unsigned long a6 __asm__("a6") = fid;
+    register unsigned long a7 __asm__("a7") = ext;
+
+    __asm__ volatile("ecall"
+                     : "+r"(a0), "+r"(a1)
+                     : "r"(a6), "r"(a7)
+                     : "memory");
+    *value = a1;
+    return (long) a0;
+}
+
+/* Firmware knobs of the bounded runs, then what the core reports. A firmware
+ * without the extension prints mhint=unknown, which no gate accepts.
+ */
+static void init_c906(void)
+{
+    unsigned long sx, v;
+    long err;
+
+    if (sbi_call_value(SBI_EXT_BASE, SBI_EXT_BASE_GET_MVENDORID, 0, &v) ||
+        v != THEAD_VENDOR_ID)
+        return;
+    if (cmdline_has("rtmux.noprefetch=1", true)) {
+        err = sbi_call_value(SBI_EXT_C906, SBI_C906_SET_PREFETCH, 0, &v);
+        if (err)
+            kprintf("c906: set_prefetch failed (sbi error %ld)\n", err);
+    }
+    if (cmdline_has("rtmux.noclintee=1", true)) {
+        err = sbi_call_value(SBI_EXT_C906, SBI_C906_SET_CLINTEE, 0, &v);
+        if (err)
+            kprintf("c906: set_clintee failed (sbi error %ld)\n", err);
+    }
+    __asm__ volatile("csrr %0, 0x5c0" : "=r"(sx)); /* sxstatus */
+    err = sbi_call_value(SBI_EXT_C906, SBI_C906_GET_MHINT, 0, &v);
+    if (err)
+        kprintf("sxstatus=%lx clintee=%d mhint=unknown\n", sx,
+                (sx & SXSTATUS_CLINTEE) ? 1 : 0);
+    else
+        kprintf("sxstatus=%lx clintee=%d mhint=%lx\n", sx,
+                (sx & SXSTATUS_CLINTEE) ? 1 : 0, v);
+}
+
 /* Pick the cpu_stamp() counter and measure its rate over 10 ms of time. */
 static void init_cpu_stamp(void)
 {
@@ -92,6 +157,7 @@ void init_cpu(void)
     w_scounteren(scounteren);
     kprintf("scounteren=%x\n", scounteren);
 
+    init_c906();
     init_cpu_stamp();
 }
 
