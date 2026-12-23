@@ -406,8 +406,8 @@ int rdecl proc_mux_lock(struct proc_mux_lock **mp)
     return acquire_lock(mp, 0);
 }
 
-/* proc_mux_lock that waits until end_ns (CLOCK_MONOTONIC) at most, which is
- * not 0.
+/* proc_mux_lock that waits until end_ns (CLOCK_MONOTONIC) at most, which is not
+ * 0.
  *
  * Return value: EOK with the lock held, or ETIMEDOUT without it.
  */
