@@ -135,7 +135,7 @@ static inline uint64_t r_time()
  */
 static inline void w_stimecmp(uint64_t x)
 {
-    __asm__ volatile("csrw 0x14d, %0" ::"r"(x));
+    __asm__ volatile("csrw 0x14d, %0" ::"r"(x) : "memory");
 }
 
 /* Counters U-mode may read: bit 0 CY, 1 TM, 2 IR. */
