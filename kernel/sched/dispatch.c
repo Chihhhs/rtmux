@@ -2815,6 +2815,13 @@ static void rdecl ready_default(thread_t *thp)
 
         SS_STOP_RUNNING(act, 1);
     } else {
+        /* As in the SMP variant: kernel_exit dispatches the higher-priority
+         * thp. Without this a FIFO act keeps the hart until it blocks.
+         */
+        if (prio > act->priority) {
+            atomic_fetch_or_explicit(&act->async_flags, RTMUX_ATF_SMP_RESCHED,
+                                     memory_order_release);
+        }
         thp->state = STATE_READY;
 
         ready_enqueue_client(dpp, thp, prio, was_sendvnc);
