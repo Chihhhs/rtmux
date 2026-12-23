@@ -171,7 +171,7 @@ soak                          run
 spawn-storm                   run
 # sporadic-budget runs sporadic threads on harts 1 to 3 at once.
 sporadic-budget               run cpus=4
-sstc-unusable                 cpus=2
+sstc-absent                   cpus=2
 startup-crash                 debug-inject
 syscall-testing               run
 syscall-testing-disk          run ext4-seed fsd-archive

@@ -257,43 +257,14 @@ void halt(void)
 #endif
 
 /* Whether the deadline is a stimecmp write (Sstc) or an SBI call. Set once at
- * boot, before another hart starts: every cpu node lists sstc and the boot hart
- * took a stimecmp write (sstc_probe). A secondary hart probes itself before it
- * goes alive and clears the flag if its write traps: the SBI call works on
- * every hart, so a hart that already read the flag as set is not harmed.
+ * boot, before another hart starts, and only when every cpu node of the device
+ * tree the firmware handed over lists sstc (init_qtime). The kernel does not
+ * probe: a stimecmp write the firmware did not enable is an illegal
+ * instruction that firmware need not delegate to S-mode, so a trap probe
+ * cannot be relied on. The device tree is the contract (see
+ * docs/platform-boundary-contracts.md, PB-TIMER-SBI-SET).
  */
 bool timer_use_sstc;
-bool sstc_probe(void);
-
-/* Write stimecmp on this hart and report whether it took: a device tree that
- * lists sstc does not mean the firmware set menvcfg.STCE, and without it the
- * write is an illegal instruction. stvec is pointed at a handler for the one
- * write and then restored; the write is the all-ones deadline, which never
- * fires. Interrupts are off and nothing else runs on the hart at boot.
- */
-bool sstc_probe(void)
-{
-    uint64_t old, scratch, ok;
-
-    __asm__ volatile(
-        "la   %[scratch], 1f\n"
-        "csrrw %[old], stvec, %[scratch]\n"
-        "li   %[ok], 1\n"
-        "csrw 0x14d, %[max]\n" /* stimecmp */
-        "j    2f\n"
-        ".balign 4\n"
-        "1:\n"
-        "li   %[ok], 0\n"
-        "la   %[scratch], 2f\n"
-        "csrw sepc, %[scratch]\n"
-        "sret\n"
-        "2:\n"
-        "csrw stvec, %[old]\n"
-        : [old] "=&r"(old), [scratch] "=&r"(scratch), [ok] "=&r"(ok)
-        : [max] "r"(~(uint64_t) 0)
-        : "memory");
-    return ok;
-}
 
 /* Arm the next timer interrupt at the absolute time value. */
 static inline void timer_set_next(uint64_t when)
@@ -485,14 +456,6 @@ void cpu_idle(unsigned cpu)
 #ifdef CONFIG_DEBUG_INJECT
         smp_inject_ap_crash(cpu);
 #endif
-        /* The firmware may have enabled Sstc on the boot hart only. Only on
-         * this first entry: cpu_idle is entered again on a reset stack, with
-         * interrupts possibly on and a deadline armed, and the probe parks
-         * stvec and writes the all-ones stimecmp.
-         */
-        if (__atomic_load_n(&timer_use_sstc, __ATOMIC_RELAXED) &&
-            !sstc_probe())
-            __atomic_store_n(&timer_use_sstc, false, __ATOMIC_RELAXED);
     }
 
     /* Flush before publishing pc_alive: cpu_tlb_flush_complete() skips harts

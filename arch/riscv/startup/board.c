@@ -71,9 +71,9 @@ static inline bool in_resv_child(void)
     return in_resv && fdt_depth == RESV_DEPTH + 1;
 }
 
-/* Sstc is used only when every cpu node lists it in riscv,isa-extensions:
- * firmware that does not enable it makes a stimecmp write an illegal
- * instruction, so the SBI timer stays the fallback for any hart without it.
+/* Sstc is used only when every cpu node lists it in riscv,isa-extensions: the
+ * firmware drops it from the list for a hart where it did not enable it, and
+ * the SBI timer stays the fallback for any hart without it.
  */
 unsigned fdt_cpu_nodes;
 unsigned fdt_cpu_sstc;

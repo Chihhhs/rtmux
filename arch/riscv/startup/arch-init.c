@@ -321,8 +321,6 @@ void init_qtime(void)
 {
     extern unsigned fdt_cpu_nodes, fdt_cpu_sstc;
     extern bool timer_use_sstc;
-    extern bool sstc_probe(void);
-    bool sstc_listed;
 
     set_syspage_section(&lsp.qtime, sizeof(struct qtime_entry));
     systime_t *qtp = lsp.qtime.p;
@@ -344,14 +342,12 @@ void init_qtime(void)
     qtp->epoch = 1970;
     qtp->flags = 0;
 
-    /* Sstc on every hart, and the firmware let this one use it: the timer
-     * deadline is a CSR write, not an SBI call. The device tree alone is not
-     * enough, since the firmware may not have enabled it (menvcfg.STCE).
+    /* Sstc listed on every cpu node: the timer deadline is a CSR write, not
+     * an SBI call. The firmware owns the contract: it must list sstc only for
+     * a hart whose menvcfg.STCE it set, and drop it otherwise. The kernel
+     * does not probe, since an illegal instruction need not reach S-mode.
      */
-    sstc_listed = fdt_cpu_nodes && fdt_cpu_sstc == fdt_cpu_nodes;
-    timer_use_sstc = sstc_listed && sstc_probe();
-    if (sstc_listed && !timer_use_sstc)
-        kprintf("%s: sstc listed but the stimecmp write trapped\n", __func__);
+    timer_use_sstc = fdt_cpu_nodes && fdt_cpu_sstc == fdt_cpu_nodes;
     kprintf("%s: timer=%s timebase=%lu\n", __func__,
             timer_use_sstc ? "sstc" : "sbi", (unsigned long) kopt.timebase_freq);
 

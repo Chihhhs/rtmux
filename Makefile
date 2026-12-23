@@ -891,7 +891,7 @@ RT_EXTRA_MODES = ipc-priority-donation ipc-roundtrip logger-restart monotonic-ti
                  preempt-latency ipc-contention rcu-lookup-measure revoke-stress
 IRQ_MODES = irq-notify irq-notify-suppress irq-notify-hold fdt-cpu-status \
             fdt-reserved-memory no-plic no-plic-seip no-plic-k3 \
-            timebase-24mhz sstc-unusable
+            timebase-24mhz sstc-absent
 HART_WATCHDOG_MODES = debug-inject hart-watchdog hart-watchdog-console \
                       hart-watchdog-idle roottask-wait-watch
 # Bring-up: a crash during startup, a guard page that splits a megapage after

@@ -811,9 +811,9 @@ Options:
                     timebase-24mhz (a DTB timebase of 24 MHz, which does not
                     divide 10^9: the kernel must boot to login with the
                     multiply-shift conversion),
-                    sstc-unusable (a DTB that lists sstc on a CPU without it:
-                    the stimecmp probe must trap, be caught, and choose the
-                    SBI timer),
+                    sstc-absent (a CPU without Sstc and the DTB QEMU generates
+                    for it, which does not list sstc: the kernel must choose
+                    the SBI timer and boot to login),
                     no-plic (QEMU virt with aia=aplic-imsic, which has no PLIC;
                     the kernel must say so and start init, and dev-nvme's
                     interrupt attach must fail with EINVAL),
@@ -1470,6 +1470,7 @@ build_patched_dtb()
     "${QEMU_HEADLESS_ENV[@]}" "${QEMU:-qemu-system-riscv64}" \
         -machine "virt,graphics=off,dumpdtb=$dtb.raw" \
         -m "${FDT_DUMP_MEM_MB:-256}M" -smp "${CPUS:-1}" \
+        ${FDT_DUMP_CPU:+-cpu "$FDT_DUMP_CPU"} \
         -nographic -serial none -monitor none -S >/dev/null 2>&1 &&
         dtc -I dtb -O dts "$dtb.raw" >"$dts.raw" 2>/dev/null &&
         "$patch" "$dts.raw" "$dts" "$@" &&
@@ -1513,19 +1514,19 @@ setup_fdt_timebase_or_skip()
     export EMU_QEMU_OPTS="${EMU_QEMU_OPTS:+$EMU_QEMU_OPTS }-dtb $FDT_TB_DTB"
 }
 
-# setup_sstc_unusable_or_skip: the DTB QEMU generates for a CPU with Sstc, on a
-# CPU without it: the cpu nodes list sstc but a stimecmp write is an illegal
-# instruction, as when the firmware did not enable it. The kernel's probe must
-# catch the trap and choose the SBI timer. QEMU's OpenSBI reads the same DTB, so
-# it writes stimecmp itself on the first SBI timer call and fails: the mode ends
-# at the kernel's choice, and what it proves is that the probe trapped and was
-# recovered instead of crashing the boot.
-setup_sstc_unusable_or_skip()
+# setup_sstc_absent_or_skip: a CPU without Sstc (-cpu rv64,sstc=off) and the DTB
+# QEMU generates for that CPU, which does not list sstc, as firmware that did
+# not enable it would leave the device tree. The kernel must choose the SBI
+# timer. The kernel does not probe for a stimecmp write the firmware did not
+# enable: the illegal instruction is not delegated to S-mode on every firmware.
+setup_sstc_absent_or_skip()
 {
     FDT_TB_DTB="$(mktemp /tmp/rtmux-fdt-sstc-dtb.XXXXXX)"
     FDT_TB_DTS="$(mktemp /tmp/rtmux-fdt-sstc-dts.XXXXXX)"
-    build_patched_dtb "$FDT_TB_DTB" "$FDT_TB_DTS" cp ||
+    FDT_DUMP_CPU=rv64,sstc=off build_patched_dtb "$FDT_TB_DTB" "$FDT_TB_DTS" cp ||
         fixture_unsupported "cannot build sstc DTB fixture"
+    grep -q 'sstc' "$FDT_TB_DTS" &&
+        fixture_unsupported "sstc is still listed in the sstc=off DTB"
     export EMU_QEMU_OPTS="${EMU_QEMU_OPTS:+$EMU_QEMU_OPTS }-cpu rv64,sstc=off -dtb $FDT_TB_DTB"
 }
 
@@ -2357,16 +2358,16 @@ case "$MODE" in
         MODE_ARG=''
         setup_fdt_timebase_or_skip 24000000
         ;;
-    sstc-unusable)
+    sstc-absent)
 
-        # The device tree lists sstc but the hart does not take stimecmp: the
-        # kernel must fall back to the SBI timer rather than crash.
+        # No Sstc and no sstc in the device tree: the kernel must use the SBI
+        # timer and boot to login.
         BEGIN_MARKER='Boot command line:'
-        PASS_MARKER='init_qtime: timer=sbi timebase='
-        PASS_GREP=-F
+        PASS_MARKER='^login:'
+        PASS_GREP=-E
         FAIL_MARKER='=== END CRASH DUMP ==='
         MODE_ARG=''
-        setup_sstc_unusable_or_skip
+        setup_sstc_absent_or_skip
         ;;
     fdt-reserved-memory)
 
@@ -4432,10 +4433,8 @@ print(s.getsockname()[1])' 2>/dev/null) ||
     if [ "$MODE" = "timebase-24mhz" ]; then
         check_timer_path "$log" '(sstc|sbi)' 24000000 || return 1
     fi
-    if [ "$MODE" = "sstc-unusable" ]; then
+    if [ "$MODE" = "sstc-absent" ]; then
         check_timer_path "$log" sbi || return 1
-        require_log_patterns "$log" "sstc probe" \
-            'init_qtime: sstc listed but the stimecmp write trapped' || return 1
     fi
 
     if [ "$MODE" = "fdt-reserved-memory" ]; then
