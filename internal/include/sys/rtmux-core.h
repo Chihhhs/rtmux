@@ -298,6 +298,10 @@ struct _notification {
 #define RTMUX_TCTL_PTE_SPAN 16
 /* Root-only. Arm or read the calling address space's range probe. */
 #define RTMUX_TCTL_PTE_RANGE 17
+/* data = struct _cost_calib *. Root only. A request of the measurement
+ * fixtures; EINVAL on a kernel built without CONFIG_INSTRUMENTATION.
+ */
+#define RTMUX_TCTL_COST_CALIB 18
 #define RTMUX_TCTL_RESERVED 0x80000000
 
 struct _thread_destroy_stats {
@@ -389,6 +393,28 @@ struct _teardown_span_stats {
     uint64_t sum_ns;
     uint64_t max_ns;
     uint64_t last_ns;
+};
+
+/* RTMUX_TCTL_COST_CALIB. PHYS: result is the physical address of addr in the
+ * caller's space. PENDING: with interrupts off, store value at the caller's
+ * device register addr and poll the PLIC until source irq is pending; result is
+ * the span in ticks of the trace clock. The source is then claimed, value
+ * eoi_value stored at eoi_addr, and the claim completed; pending_after is 1 if
+ * the source is still pending. ETIMEDOUT after 1 ms, EBUSY if it was pending
+ * before the store.
+ */
+#define _COST_CALIB_PHYS 0
+#define _COST_CALIB_PENDING 1
+struct _cost_calib {
+    uint32_t op;
+    uint32_t irq;
+    uint64_t addr;
+    uint64_t eoi_addr;
+    uint32_t value;
+    uint32_t eoi_value;
+    uint64_t result;
+    uint32_t pending_after;
+    uint32_t reserved;
 };
 
 /* RTMUX_TCTL_PTE_SPAN: the page-table calls since the last reset. bytes adds up

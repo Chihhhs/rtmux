@@ -70,6 +70,9 @@ void rdecl thread_destroy_stats_snapshot(struct _thread_destroy_stats *out,
 int teardown_span_snapshot(struct _teardown_span_stats *out, int reset);
 int pte_range_snapshot(process_t *prp, struct _pte_range_stats *out);
 int pte_span_snapshot(struct _pte_span_stats *out, int reset);
+#if defined(CONFIG_INSTRUMENTATION)
+int cost_calib(process_t *prp, struct _cost_calib *c);
+#endif
 
 /* Clock cycles to ns at cps cycles a second without forming cyc * 1e9, which
  * wraps past about 1.8e10 cycles: whole seconds first, then the remainder,

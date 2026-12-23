@@ -20,6 +20,10 @@ KER_SRC = init/objects init/entry init/setup init/roottask \
           trace/instr/trace \
           trace/instr/tr-dumper
 
+ifdef CONFIG_INSTRUMENTATION
+KER_SRC += core/cost-calib
+endif
+
 ifdef CONFIG_STALL_DETECTOR
 KER_SRC += debug/stall-detector debug/hartwatch
 endif
