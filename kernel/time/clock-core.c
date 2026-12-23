@@ -422,11 +422,19 @@ void rdecl clock_resolution(unsigned long nsec)
         nsec += 1; /* Correct for rounding error on an exact specification. */
 
         if (qtp->timer_scale == NANO_SCALE && qtp->ns_mult) {
-            /* Exact tick/ns pair: timer_rate is only a rounded resolution. */
-            timer_load = timebase_scale(nsec, qtp->cyc_mult, qtp->cyc_pre);
+            /* Exact tick/ns pair: timer_rate is only a rounded resolution. The
+             * period is rounded up to a whole tick, so the tick never runs
+             * early; the +1 above is for the other branches, which round down.
+             */
+            unsigned long req = nsec - 1;
+
+            timer_load = timebase_ns_to_ticks_up(
+                req, qtp->cyc_mult, qtp->cyc_pre, qtp->cycles_per_sec);
             if (timer_load == 0)
                 timer_load = 1;
             nsec = timebase_scale(timer_load, qtp->ns_mult, qtp->ns_pre);
+            if (nsec < req) /* ns_mult is rounded: never report below it */
+                nsec = req;
         } else if (qtp->timer_scale < NANO_SCALE) {
             scale = scale_factor((int) (NANO_SCALE - qtp->timer_scale));
             timer_load = muldiv(nsec, scale, qtp->timer_rate);
