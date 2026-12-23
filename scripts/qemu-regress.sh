@@ -80,6 +80,8 @@ FDT_RESV_DTB=
 FDT_RESV_DTS=
 FDT_INITRD_DTB=
 FDT_INITRD_DTS=
+FDT_TB_DTB=
+FDT_TB_DTS=
 K3_CONFIG_TMP=
 FDT_CPU_SEEN=
 FDT_CPU_BASE_OPTS=
@@ -91,7 +93,8 @@ cleanup()
     rm -f "${IOMMU_METADATA_DTB:-}" "${IOMMU_METADATA_DTS:-}" \
         "${IOMMU_METADATA_ERR:-}" "${FDT_CPU_DTB:-}" "${FDT_CPU_DTS:-}" \
         "${FDT_RESV_DTB:-}" "${FDT_RESV_DTS:-}" "${FDT_INITRD_DTB:-}" \
-        "${FDT_INITRD_DTS:-}" "${K3_CONFIG_TMP:-}" \
+        "${FDT_INITRD_DTS:-}" "${FDT_TB_DTB:-}" "${FDT_TB_DTS:-}" \
+        "${K3_CONFIG_TMP:-}" \
         "${K3_CONFIG_TMP:+$K3_CONFIG_TMP.old}"
     if [ "$RESTORE_CONFIG" -eq 1 ]; then
         if [ "$HAD_CONFIG" -eq 1 ]; then
