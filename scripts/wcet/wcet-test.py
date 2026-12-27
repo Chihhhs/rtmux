@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+# RTMux is freely redistributable under the Apache License. See the file
+# "LICENSE" for information on usage and redistribution of this file.
+#
+# SPDX-License-Identifier: Apache-2.0
+"""Test calibrate.py, ipath.py, predict.py and validate.py on made-up numbers.
+
+Every expected figure is worked out by hand in the comment beside it. Needs a
+RISC-V GCC (CROSS_COMPILE). Nothing here says anything about the board.
+"""
+
+import base64
+import binascii
+import csv
+import hashlib
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+CC = os.environ.get("CROSS_COMPILE", "riscv-none-elf-") + "gcc"
+tmp = tempfile.mkdtemp()
+failed = 0
+
+
+def ck(name, ok, detail=""):
+    global failed
+    print(("ok   " if ok else "FAIL ") + name)
+    if not ok:
+        failed = 1
+        print(str(detail)[-1200:])
+
+
+def run(script, *args):
+    r = subprocess.run([sys.executable, f"{HERE}/{script}", *args], capture_output=True,
+                       text=True, check=False, cwd=tmp)
+    return r.returncode, r.stdout + r.stderr
+
+
+def put(name, columns, *rows):
+    os.makedirs(os.path.dirname(f"{tmp}/{name}"), exist_ok=True)
+    with open(f"{tmp}/{name}", "w") as f:
+        for r in (columns.split(), *rows):
+            print(*r, sep="\t", file=f)
+
+
+def get(name):
+    with open(f"{tmp}/{name}", newline="") as f:
+        return list(csv.DictReader(f, delimiter="\t"))
+
+
+# ---- calibrate.py
+
+def calib_log(classes, n, lost=0):
+    out = ["RTMux cost-calib: BEGIN"]
+    for c, (head, empty, span) in classes.items():
+        out.append(f"CALIB class={c} {head}")
+        data = b"".join(struct.pack("<5I", i, empty, 2 ** 32 - 1, 2 ** 32 - 1,
+                                    2 ** 32 - 1 if i < lost else span(i)) for i in range(n))
+        out.append(f"RECORDS begin metric=CALIB variant={c} count={n} warmup=0 unit=cycle")
+        for b in range(0, len(data), 4096):
+            part = data[b:b + 4096]
+            out += ["R " + base64.b64encode(part[j:j + 57]).decode()
+                    for j in range(0, len(part), 57)]
+            out.append(f"C {b // 4096} {binascii.crc32(part):08x}")
+        out.append(f"RECORDS end metric=CALIB blocks={(len(data) + 4095) // 4096}")
+    return "\n".join(out + ["RTMux cost-calib: PASS", ""])
+
+
+def calibrate():
+    plan = ("k/plan.tsv", "load metric applicable run boots",
+            ("L0", "CALIB", "yes", "R0+i/L0/cost-calib", "2"))
+    put(*plan)
+    block = "kind=total includes=- base=- sample=block per=1000"
+    single = "kind=increment includes=- base=load sample=single per=1"
+    good = {"load": (block, 20, lambda i: 2020), "miss": (single, 10, lambda i: 10 + i % 100)}
+
+    def logs(classes, **kw):
+        for b in (1, 2):
+            os.makedirs(f"{tmp}/k/R0+i/L0/cost-calib/b{b}", exist_ok=True)
+            with open(f"{tmp}/k/R0+i/L0/cost-calib/b{b}/boot-1.log", "w") as f:
+                f.write(calib_log(classes, 50000, **kw))
+    go = ("calibrate.py", "--input", "k", "--output", "calib.tsv")
+    logs(good)
+    rc, out = run(*go, "--classes", "load,miss")
+    r = {x["class"]: x for x in get("calib.tsv")} if rc == 0 else {}
+    # load: (2020 - 20) / 1000 = 2; miss: 0..99, nearest rank.
+    ck("calibrate: min, median, p99, max, kinds", rc == 0 and
+       [r["load"][k] for k in ("n", "min", "max", "empty", "sample")] ==
+       ["100000", "2", "2", "20", "block"] and
+       [r["miss"][k] for k in ("min", "median", "p99", "max", "cost_kind", "base_class")] ==
+       ["0", "49", "98", "99", "increment", "load"], out)
+    ck("calibrate: a class that is wanted and missing: exit 1",
+       run(*go, "--classes", "sbi")[0] == 1)
+    logs(good, lost=1)
+    rc, out = run(*go)
+    ck("calibrate: 99,998 valid samples: exit 1", rc == 1 and "99998" in out, out)
+    logs({"load": (block, 20, lambda i: 20)})
+    rc, out = run(*go)
+    ck("calibrate: no positive maximum: exit 1", rc == 1 and "positive" in out, out)
+    logs({"miss": good["miss"]})
+    rc, out = run(*go)
+    ck("calibrate: a base that was not measured: exit 2", rc == 2 and "refers to load" in out, out)
+    os.remove(f"{tmp}/k/R0+i/L0/cost-calib/b2/boot-1.log")
+    ck("calibrate: a missing log: exit 2", run(*go)[0] == 2)
+
+
+# ---- ipath.py
+
+SRC = """
+    .globl start, outer, inner, callee, part, twice, again, table, odd, mid, panic, stop
+start:                      # nested loops: 3 turns of 4 turns
+    li      a0, 4
+outer:
+    li      a1, 5
+inner:
+    addi    a1, a1, -1
+    bnez    a1, inner
+    addi    a0, a0, -1
+    bnez    a0, outer
+    ret
+callee:                     # the dear side counts, the panic side does not
+    beqz    a0, 1f
+    beq     a0, a1, panic
+    mul     a0, a0, a0
+    mul     a0, a0, a0
+1:  ret
+panic:
+    div     a0, a0, a0
+    j       panic
+twice:                      # two calls; part lies in the callee
+    addi    sp, sp, -16
+    sd      ra, 0(sp)
+    call    leaf
+    call    leaf
+    ld      ra, 0(sp)
+    addi    sp, sp, 16
+    ret
+leaf:
+    nop
+part:
+    nop
+    ret
+again:                      # recursion
+    addi    sp, sp, -16
+    call    again
+    ret
+table:
+    jalr    ra, 0(a0)
+    li      a0, 0
+    ret
+odd:                        # a cycle with two entries
+    beqz    a0, 2f
+mid:
+    addi    a0, a0, -1
+2:  addi    a0, a0, -2
+    bnez    a0, mid
+    ret
+stop:
+    csrr    a0, sepc
+    csrr    a1, scause
+    sret
+"""
+COSTS = {"alu": 1, "load": 1000, "store": 1000, "branch": 10, "mul": 100, "div": 10 ** 6,
+         "csr": 7, "csr:sepc": 5, "sret": 3, "miss": 0, "wb": 0, "walk": 0, "hw": 40}
+PATHS = ("config build path segment endpoint lock_class entry exit elf sha256 load irq")
+
+
+def ipath():
+    r = subprocess.run([sys.executable, f"{HERE}/ipath.py", "--self-test"],
+                       capture_output=True, text=True, check=False)
+    ck("ipath: --self-test", r.returncode == 0, r.stdout + r.stderr)
+    with open(f"{tmp}/x.S", "w") as f:
+        f.write(SRC)
+    subprocess.run([CC, "-march=rv64gc", "-mabi=lp64d", "-nostdlib", "-static",
+                    "-Wl,-Ttext=0x10000,-e,start,--no-relax", "-o", f"{tmp}/x.elf", f"{tmp}/x.S"],
+                   check=True)
+    with open(f"{tmp}/x.elf", "rb") as f:
+        sha = hashlib.sha256(f.read()).hexdigest()
+
+    def costs(leave=None, **kw):
+        put("costs", "class max cost_kind includes base_class sample",
+            *[(c, v, "total", "-", "-", "single") for c, v in {**COSTS, **kw}.items()
+              if c != leave])
+    loops = [("x.elf", "outer", "n - 1", "x.S", "-", "A1", "Asserted"),
+             ("x.elf", "inner", "n", "x.S", "x.c", "P1", "Proven")]
+
+    def tables(*paths, params=(), loop=loops, indirect=(), sites=(), cache=()):
+        put("paths", PATHS, *[("R0", "+i") + p for p in paths])
+        put("loops", "elf address bound source evidence_file evidence_id status", *loop)
+        put("params", "load name value", ("*", "horizon", 100000), ("*", "n", 1),
+            ("L0", "n", 4), *params)
+        put("indirect", "elf address targets", *indirect)
+        put("sites", "elf address class", *sites)
+        put("cache", "elf address access drops argument", *cache)
+
+    def go():
+        rc, out = run("ipath.py", "--config", "R0+i", "--out", "bounds-R0.tsv", "--interference",
+                      "steps", *[x for n in ("paths", "loops", "params", "costs", "indirect",
+                                             "sites", "cache") for x in (f"--{n}", n)])
+        return rc, out, get("bounds-R0.tsv") if rc == 0 else []
+
+    def one(entry, leave="ret", **kw):
+        tables(("p", "s", "rt", "-", entry, leave, "x.elf", kw.pop("sha", sha), "L0", "off"), **kw)
+        return go()
+    costs()
+    rc, out, b = one("start")
+    # inner: 4 * 11 + 11 = 55; an outer turn: 1 + 55 + 11 = 67; 1 + 4 * 67 + 10.
+    ck("ipath: nested loops", rc == 0 and b[0]["bound"] == "279" and
+       (b[0]["proven"], b[0]["asserted"]) == ("1", "1"), (out, b))
+    rc, out, b = one("callee")
+    ck("ipath: the dearer branch, without the one into the panic loop",  # 10 + 10 + 200 + 10
+       rc == 0 and b[0]["bound"] == "230", (out, b))
+    rc, out, b = one("twice")
+    # 1 + 1000 + 2 * (auipc 1 + jalr 10 + leaf 12) + 1000 + 1 + 10
+    ck("ipath: two calls", rc == 0 and b[0]["bound"] in ("2058", "2056"), (out, b))
+    whole = int(b[0]["bound"]) if b else 0
+    rc, out, b = one("twice", "part")  # all but the second leaf's end and the return
+    ck("ipath: an exit inside a callee", rc == 0 and int(b[0]["bound"]) == whole - 1011 - 11, (out, b))
+    rc, out, b = one("stop", "sret")
+    ck("ipath: a CSR with its own cost, and one without", rc == 0 and b[0]["bound"] == "15", (out, b))
+    fn = "x.elf", "table", "callee,leaf"
+    rc, out, b = one("table", indirect=[fn])
+    ck("ipath: the dearest target of an indirect call",  # 10 + 230 + 1 + 10
+       rc == 0 and b[0]["bound"] == "251", (out, b))
+    rc, out, b = one("leaf", sites=[("x.elf", "part", "hw")])
+    ck("ipath: a site with another class", rc == 0 and b[0]["bound"] == "51", (out, b))
+    costs(miss=100)
+    rc, out, b = one("leaf", cache=[("x.elf", "part", "fetch", "miss", "same line as leaf")])
+    ck("ipath: a hit that was argued for", rc == 0 and b[0]["bound"] == "212", (out, b))
+    costs()
+    for name, kw, say in (
+            ("another hash", dict(entry="start", sha="0" * 64), "SHA-256"),
+            ("recursion", dict(entry="again"), "recursion"),
+            ("a cycle with two entries", dict(entry="odd"), "two entries"),
+            ("no target set", dict(entry="table"), "without a target set"),
+            ("no loop row", dict(entry="start", loop=loops[:1]), "without a bound"),
+            ("an exit that is not reached", dict(entry="leaf", leave="sret"), "not reached")):
+        rc, out, _ = one(**kw)
+        ck(f"ipath: {name}: exit 1", rc == 1 and say in out, out)
+    costs(leave="mul")
+    rc, out, _ = one("callee")
+    ck("ipath: a missing cost class: exit 1", rc == 1 and "class mul" in out, out)
+    costs()
+    rc, out, _ = one("start", loop=[loops[0], loops[1][:2] + ("m",) + loops[1][3:]])
+    ck("ipath: a bound over an unknown parameter: exit 2", rc == 2, out)
+
+    irq = [("*", "irq.tick.burst", 1), ("*", "irq.tick.spacing", 200),
+           ("*", "irq.tick.cost", "@tick"), ("*", "irq.tick.delays", "ist:service,ist:wake")]
+    part = ("x.elf", sha, "L0", "off")
+    rows = [("ist", "C_hw", "trap", "-", "calib:hw", "-") + part,
+            ("ist", "W_off", "trap", "-", "leaf", "ret") + part,
+            ("ist", "W_off", "trap", "-", "callee", "ret") + part,
+            ("ist", "C_claim", "service", "-", "stop", "sret") + part,
+            ("ist", "C_ready", "wake", "-", "leaf", "ret") + part,
+            ("tick", "tick", "source", "-", "leaf", "ret") + part,
+            ("ist", "hold", "irqoff", "3", "leaf", "ret") + part]
+    tables(*rows, params=irq)
+    rc, out, b = go()
+    got = {x["endpoint"]: x["bound"] for x in b}
+    # trap 40 + 230. service 285: +(1+2)*12 = 321, still 2 periods. wake 297: +36 = 333.
+    ck("ipath: alternatives, sums, and interference at its fixed point",
+       got == {"trap": "270", "service": "321", "wake": "333", "irqoff": "12"}, (out, b))
+    ck("ipath: every iteration is written", rc == 0 and [
+        x["cycles"] for x in get("steps") if x["endpoint"] == "wake"] == ["297", "333"])
+    shutil.copy(f"{tmp}/bounds-R0.tsv", f"{tmp}/good.tsv")
+    tables(*rows, params=irq[:1] + [("*", "irq.tick.spacing", 12)] + irq[2:])
+    rc, out, _ = go()
+    ck("ipath: a source that never lets go: exit 1", rc == 1 and "horizon" in out, out)
+    return sha
+
+
+# ---- predict.py
+
+def predict():
+    res = "config load metric variant test build status unit p50 mad_p50 mad_p50_kind"
+    base = [("R0", "L0", "M1", "count", "message", "plain", "ok", "operations", 1000, 0.001, "rel"),
+            ("R0", "L0", "M1", "count", "basic", "plain", "ok", "operations", 5000, 0.001, "rel"),
+            ("R0", "L0", "M5", "sem", "pair", "plain", "ok", "cycle", 900, 0.02, "rel"),
+            ("R0", "L0", "M7", "spin", "count", "plain", "ok", "interrupts", 60, 0, "rel"),
+            ("R0", "L0", "M7", "spin", "cycles", "plain", "ok", "cycle", "NA", "-", "-")]
+    put("base", res, *base)
+    put("plan", "config load metric variant test build applicable",
+        *[r[:6] + ("yes",) for r in base], ("R0", "L1", "M1", "-", "-", "-", "no"))
+    put("calib", "class median", ("fast", 40), ("fast", 50))
+    put("decomp", "load metric variant test component invocations cost",
+        ("L0", "M1", "count", "message", "lock", 4, 100), ("L0", "M1", "count", "message", "rest", 1, 600),
+        ("L0", "M1", "count", "basic", "body", 1, 100), ("L0", "M5", "sem", "pair", "lock", 2, 100),
+        ("L0", "M7", "spin", "count", "tick", 60, 1))
+    d = "load metric variant test component d_invocations cost source"
+    go = ["predict.py", "--baseline", "base", "--plan", "plan", "--decomposition", "decomp",
+          "--costs", "calib", "--deltas", "deltas", "--out", "pred.tsv"]
+    put("deltas", d, ("*", "*", "*", "*", "lock", 0, "calib:fast", "K"),
+        ("L0", "M7", "spin", "count", "tick", -60, "-", "Q"))
+    rc, out = run(*go)
+    p = {(r["metric"], r["test"]): r for r in get("pred.tsv")} if rc == 0 else {}
+    # message: 1000 * 1000 / (4 * 50 + 600) = 1250. pair: 900 - 2 * 50 = 800.
+    ck("predict: throughput, latency, zero, unchanged", rc == 0 and
+       [(p[k]["predicted"], p[k]["kind"]) for k in (
+           ("M1", "message"), ("M5", "pair"), ("M7", "count"), ("M1", "basic"), ("M7", "cycles"))] ==
+       [("1250", "change"), ("800", "change"), ("0", "zero"), ("5000", "unchanged"),
+        ("NA", "unchanged")], (out, p))
+    ck("predict: every applicable key has a row", len(p) == 5)
+
+    def seen(message=1240, pair=790, count=0, basic=5005):
+        v = {"message": message, "pair": pair, "count": count, "basic": basic, "cycles": "NA"}
+        put("matrix", "config load metric variant test build status p50",
+            *[("R1",) + r[1:6] + ("ok", v[r[4]]) for r in base])
+        return run("predict.py", "--check", "pred.tsv", "--matrix", "matrix", "--config", "R1",
+                   "--out", "verdict")
+    ck("predict --check: within 15 % of the change", seen()[0] == 0, seen())
+    ck("predict --check: 20 % off: exit 1", seen(message=1200)[0] == 1)
+    ck("predict --check: a predicted zero that is not: exit 1", seen(count=1)[0] == 1)
+    ck("predict --check: an unchanged key that moved: exit 1", seen(basic=5100)[0] == 1)
+    put("deltas", d, ("L0", "M5", "sem", "pair", "lock", 0, 90, "guess"))
+    rc, out = run(*go)
+    # 20 cycles against 2 * 0.02 * 900 = 36.
+    ck("predict: a change within the noise is noise", rc == 0 and [
+        r["kind"] for r in get("pred.tsv") if r["metric"] == "M5"] == ["noise"], out)
+    for name, row in (("touches no key", ("L9", "*", "*", "*", "lock", 0, 1, "x")),
+                      ("has no source", ("*", "*", "*", "*", "lock", 0, 1, "-")),
+                      ("needs an unknown class", ("*", "*", "*", "*", "lock", 0, "calib:z", "x"))):
+        put("deltas", d, row)
+        ck(f"predict: a delta that {name}: exit 2", run(*go)[0] == 2)
+
+
+# ---- validate.py
+
+def validate(sha):
+    cols = "config load metric variant test build profile status unit max elf_sha256"
+
+    def go(t3=300, profile="bounded", elf=sha, unit="cycle", held=12, drop=False):
+        rows = [("R0", "L0", "M2", "ist", e, "+i", profile, "ok", unit, v, elf)
+                for e, v in (("t1", 0), ("t2", 321), ("t3", t3))]
+        rows.append(("R0", "L0", "M6", "irqoff", "ist", "+i", profile, "ok", "cycle", held, elf))
+        put("bounded.tsv", cols, *rows)
+        put("irqoff.tsv", "config load metric variant test build profile class max",
+            *[("R0", "L0", "M6", "irqoff", "ist", "+i", profile, c, v)
+              for c, v in ((3, 5), (3, held)) + (((4, 1),) if drop else ())])
+        rc, out = run("validate.py", "--matrix", "bounded.tsv", "--bounds", "good*.tsv",
+                      "--output", "v.tsv")
+        return rc, out
+    rc, out = go()
+    v = {r["endpoint"]: r for r in get("v.tsv")} if rc == 0 else {}
+    ck("validate: maxima at or below the bounds of ipath.py", rc == 0 and
+       (v["trap"]["bound_over_observed"], v["service"]["bound_over_observed"],
+        v["irqoff"]["observed"]) == ("n/a", "1", "12"), (out, v))
+    rc, out = go(t3=334)
+    ck("validate: one cycle above: exit 1, and the row is kept", rc == 1 and any(
+        r["verdict"] == "ABOVE" and r["bound"] == "333" for r in get("v.tsv")), out)
+    ck("validate: a lock class above its bound: exit 1", go(held=13)[0] == 1)
+    ck("validate: another ELF: exit 2", go(elf="f" * 64)[0] == 2)
+    ck("validate: another unit: exit 2", go(unit="time tick")[0] == 2)
+    rc, out = go(drop=True)
+    ck("validate: a class without a bound: exit 2", rc == 2 and "0 bounds" in out, out)
+    shutil.copy(f"{tmp}/good.tsv", f"{tmp}/good2.tsv")
+    ck("validate: two bounds for one maximum: exit 2", go()[0] == 2)
+    os.remove(f"{tmp}/good2.tsv")
+    rc, out = go(t3=10 ** 9, profile="performance")
+    ck("validate: the performance profile is listed, not compared", rc == 0 and
+       {r["verdict"] for r in get("v.tsv")} == {"not compared"}, out)
+
+
+def main():
+    try:
+        subprocess.run([CC, "--version"], capture_output=True, check=True)
+    except (OSError, subprocess.CalledProcessError):
+        print(f"wcet-test: no {CC}", file=sys.stderr)
+        return 2
+    try:
+        calibrate()
+        sha = ipath()
+        predict()
+        validate(sha)
+    finally:
+        shutil.rmtree(tmp)
+    return failed
+
+
+if __name__ == "__main__":
+    sys.exit(main())
