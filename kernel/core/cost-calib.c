@@ -12,7 +12,9 @@
 
 #include <core/globals.h>
 #include <cpu-inline.h>
+#include <irq-stamp.h>
 #include <plic-regs.h>
+#include <user-slice.h>
 #include <paging.h>
 #include <sys/mman.h>
 
@@ -103,8 +105,9 @@ static int store_to_pending(struct _cost_calib *c)
     return r;
 }
 
-int cost_calib(process_t *prp, struct _cost_calib *c)
+int cost_calib(thread_t *act, struct _cost_calib *c)
 {
+    process_t *prp = act->process;
     paddr_t pa;
 
     switch (c->op) {
@@ -122,6 +125,29 @@ int cost_calib(process_t *prp, struct _cost_calib *c)
         if (!writable_reg(prp, c->addr) || !writable_reg(prp, c->eoi_addr))
             return EFAULT;
         return store_to_pending(c);
+
+    case _COST_CALIB_LOCK:
+        lock_probe(c);
+        return EOK;
+
+    case _COST_CALIB_IRQOFF:
+        return irqoff_read(c->value, &c->result, &c->addr, &c->eoi_addr);
+
+    case _COST_CALIB_IRQOFF_RESET:
+        irqoff_reset();
+        return EOK;
+
+    case _COST_CALIB_STAMP_ARM:
+        return irq_stamp_arm(c->value);
+
+    case _COST_CALIB_STAMP_READ: {
+        struct _irq_stamp s;
+        int r = irq_stamp_next(&s);
+
+        if (r != EOK)
+            return r;
+        return user_slice_put(act, (void *) (uintptr_t) c->addr, &s, sizeof s);
+    }
 
     default:
         return EINVAL;

@@ -21,7 +21,7 @@ KER_SRC = init/objects init/entry init/setup init/roottask \
           trace/instr/tr-dumper
 
 ifdef CONFIG_INSTRUMENTATION
-KER_SRC += core/cost-calib
+KER_SRC += core/cost-calib core/lock-probe irq/stamp
 endif
 
 ifdef CONFIG_STALL_DETECTOR

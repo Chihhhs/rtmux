@@ -10,6 +10,7 @@
 #include "request-current.h"
 #include <unistd.h>
 #include <user-slice.h>
+#include <irq-stamp.h>
 
 #define SIP_ROTL(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
 #define SIP_ROUND(v0, v1, v2, v3) \
@@ -438,6 +439,9 @@ void rdecl channel_send_add_locked(channel_t *chp, void *entry)
 {
     pril_t *p = entry;
 
+#if defined(CONFIG_INSTRUMENTATION)
+    irq_stamp_depth(chp->send_depth++);
+#endif
     pril_add(&chp->send_queue, p);
     if (channel_tracks_loans(chp)) {
         pril_t *loan = send_loan_entry(p);
@@ -464,6 +468,9 @@ void rdecl channel_send_rem_locked(channel_t *chp, void *entry)
         loan->type = 0;
     }
     pril_rem(&chp->send_queue, entry);
+#if defined(CONFIG_INSTRUMENTATION)
+    chp->send_depth--;
+#endif
 }
 
 /* End a virtual thread's send on cop: unqueue and stop it. A reply, an error, a

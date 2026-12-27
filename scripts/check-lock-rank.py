@@ -69,6 +69,9 @@ ANNOTATIONS = {
     # busy_slock (kernel/debug/inject.c) is declared with .class_id =
     # LOCK_CLASS_DEBUG, a leaf around the busy-return settle sample.
     "busy_slock": "LOCK_CLASS_DEBUG",
+    # probe_lock (kernel/core/lock-probe.c) is declared with .class_id =
+    # LOCK_CLASS_DEBUG, a leaf around nothing: only its cost is measured.
+    "probe_lock": "LOCK_CLASS_DEBUG",
 }
 
 # As ANNOTATIONS, for an acquire target inside one function only: a bare

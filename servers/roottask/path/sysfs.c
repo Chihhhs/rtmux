@@ -244,6 +244,10 @@ static size_t synth_kstats(char *buf, size_t cap)
                ks.live_threads, ks.live_timeouts, ks.prio_reply_depth,
                (unsigned long long) ks.prio_reply_overflow,
                (unsigned long long) ks.chan_gate_overflows);
+#if defined(CONFIG_INSTRUMENTATION)
+    kstats_put(&o, "lock.outer_acq=%llu\n",
+               (unsigned long long) ks.lock_outer_acq);
+#endif
 
     if (syscall_priv(__KSYS_PRIV_REPLY_STALE_GEN_REFUSALS, &reply_refusals) ==
         0)

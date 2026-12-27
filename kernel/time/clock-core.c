@@ -6,6 +6,7 @@
  */
 
 #include <core/globals.h>
+#include <irq-stamp.h>
 #include <stdatomic.h>
 
 #define RESCHED_TIMESLICE 0x1 /* Timeslice is exhausted */
@@ -287,7 +288,12 @@ const struct sigevent *clock_handler(void *dummy, int id)
          */
         {
             static uint64_t irqoff_last_report;
-            if (qtp->nsec - irqoff_last_report >= 1000000000ULL) {
+
+            /* Not while a fixture times interrupts on this hart: the console
+             * output would be its maximum.
+             */
+            if (qtp->nsec - irqoff_last_report >= 1000000000ULL &&
+                !irq_stamp_armed(get_cpunum())) {
                 irqoff_last_report = qtp->nsec;
                 int irqoff_class = irqoff_suspend();
 

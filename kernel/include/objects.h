@@ -381,6 +381,9 @@ typedef struct channel_entry {
      * is taken once a destroy has begun (channel_match_pin_locked).
      */
     unsigned match_pins;
+#if defined(CONFIG_INSTRUMENTATION)
+    unsigned send_depth; /* entries on send_queue, under lock */
+#endif
 } channel_t;
 
 /* Pin chp for a match, with chp->lock held; false once a destroy has begun. */

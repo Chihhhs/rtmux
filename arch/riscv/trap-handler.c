@@ -17,6 +17,7 @@
 #include <rt-heap.h>
 #include <cpu-inline.h>
 #include <sbi.h>
+#include <irq-stamp.h>
 #include <arch/fault.h>
 #include <sv39-lookup.h> /* PTE_*, PX, PTE2PA, cpu_pte_lookup */
 #include <stdatomic.h>
@@ -588,8 +589,14 @@ static inline void inkernel_intr_leave(unsigned cpu,
     (void) __atomic_fetch_sub(&inkernel, 1, __ATOMIC_RELEASE);
 }
 
-/* C entry for every S-mode trap: interrupts, ecalls, and exceptions. */
+/* C entry for every S-mode trap: interrupts, ecalls, and exceptions.
+ * entry_cycle is the cycle CSR at the trap vector.
+ */
+#if defined(CONFIG_INSTRUMENTATION)
+void strap_handler_c(CPU_REGISTERS *regs, uint64_t entry_cycle)
+#else
 void strap_handler_c(CPU_REGISTERS *regs)
+#endif
 {
     uint64_t scause = r_scause();
 
@@ -663,6 +670,22 @@ void strap_handler_c(CPU_REGISTERS *regs)
 #if defined(CONFIG_INSTRUMENTATION)
         /* Handler locks are inner, so the dispatch is the one IRQ-off window. */
         irqoff_open(LOCK_CLASS_INTREVENT);
+
+        /* The owner whose deadline has passed, read before the handler moves
+         * it; NONE for a plain tick.
+         */
+        bool timer_stamp =
+            cause == RISCV_INT_STIMER && irq_stamp_timer_armed(_mon_cpu);
+        unsigned timer_owner = CLOCK_OWNER_NONE;
+
+        if (timer_stamp) {
+            uint64_t before = r_cycle();
+
+            if (clock_next_deadline(qtimeptr, _mon_cpu, &timer_owner, NULL) >
+                arch_timer_now_ns(qtimeptr))
+                timer_owner = CLOCK_OWNER_NONE;
+            entry_cycle += r_cycle() - before; /* not part of the interrupt */
+        }
 #endif
 
         register unsigned long sp_at_entry __asm__("sp");
@@ -711,6 +734,9 @@ void strap_handler_c(CPU_REGISTERS *regs)
             extern void plic_complete(int irq);
             int irq = plic_claim();
             if (irq > 0) {
+#if defined(CONFIG_INSTRUMENTATION)
+                irq_stamp_claim(_mon_cpu, entry_cycle);
+#endif
                 /* PLIC vector = PLIC_VECTOR_BASE + irq, as interrupt_attach. */
 
                 int level = get_interrupt_level(NULL, (unsigned) (irq + 32));
@@ -758,6 +784,9 @@ void strap_handler_c(CPU_REGISTERS *regs)
                             /* SIGEV_THREAD is rejected at registration. */
                             sigevent_deliver_inline(&itp->event, itp->thread,
                                                     itp->nresv);
+#if defined(CONFIG_INSTRUMENTATION)
+                            irq_stamp_event(_mon_cpu);
+#endif
                         }
                         if (itp->thread)
                             inject_irq_dispatch_stall(itp->thread->process);
@@ -766,6 +795,9 @@ void strap_handler_c(CPU_REGISTERS *regs)
                         itp = itp->next;
                     }
                 } /* else (level >= 0) */
+#if defined(CONFIG_INSTRUMENTATION)
+                irq_stamp_claim_end(_mon_cpu);
+#endif
             }
         }
         {
@@ -799,6 +831,10 @@ void strap_handler_c(CPU_REGISTERS *regs)
             rcu_sched_reader_exit();
         inkernel_intr_leave(_mon_cpu, &outer);
         rt_heap_ctx_leave(_mon_cpu, heap_ctx);
+#if defined(CONFIG_INSTRUMENTATION)
+        if (timer_stamp)
+            irq_stamp_timer(_mon_cpu, entry_cycle, timer_owner);
+#endif
 
         /* On a U-mode return, dispatch through kernel_exit for an inline
          * higher-priority wakeup (pc_pending_preempt_prio) or a pending

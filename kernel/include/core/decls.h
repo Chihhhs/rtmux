@@ -71,7 +71,7 @@ int teardown_span_snapshot(struct _teardown_span_stats *out, int reset);
 int pte_range_snapshot(process_t *prp, struct _pte_range_stats *out);
 int pte_span_snapshot(struct _pte_span_stats *out, int reset);
 #if defined(CONFIG_INSTRUMENTATION)
-int cost_calib(process_t *prp, struct _cost_calib *c);
+int cost_calib(thread_t *act, struct _cost_calib *c);
 #endif
 
 /* Clock cycles to ns at cps cycles a second without forming cyc * 1e9, which

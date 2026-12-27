@@ -252,6 +252,12 @@ void kext_soul_stats(void *data)
     kap->prio_reply_depth = CONFIG_PRIO_REPLY_DEPTH;
     kap->chan_gate_overflows =
         __atomic_load_n(&channel_gate_overflows, __ATOMIC_RELAXED);
+#if defined(CONFIG_INSTRUMENTATION)
+    kap->lock_outer_acq = 0;
+    for (unsigned i = 0; i < num_processors; i++)
+        kap->lock_outer_acq +=
+            __atomic_load_n(&lock_outer_acq[i], __ATOMIC_RELAXED);
+#endif
 
     /* The realtime subset before the total it is part of, with acquire against
      * rt_heap_note's release: every request counted in the subset read here is

@@ -93,6 +93,9 @@ struct kcall_args_soul_stats {
     struct kstat_heap heap;       /* out: kernel heap allocation counts */
     struct kstat_tlb tlb;         /* out: TLB shootdown counters */
     uint64_t chan_gate_overflows; /* out: channel_gate_overflows */
+#if defined(CONFIG_INSTRUMENTATION)
+    uint64_t lock_outer_acq; /* out: outermost kspinlock acquires, all harts */
+#endif
     int ret;
 };
 

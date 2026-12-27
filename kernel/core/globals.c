@@ -86,6 +86,7 @@ unsigned in_kcall_get_self(void)
  * excluded), and raw interrupt_disable()/INTR_LOCK spans are not covered.
  */
 #define IRQOFF_BUCKETS 40
+uint64_t lock_outer_acq[CONFIG_PROCESSORS_MAX];
 static uint64_t irqoff_start[CONFIG_PROCESSORS_MAX];
 static int irqoff_class[CONFIG_PROCESSORS_MAX];
 static uint64_t irqoff_max_cyc[CONFIG_PROCESSORS_MAX];
@@ -173,6 +174,47 @@ static unsigned irqoff_p99_bucket(const uint32_t *hist, uint64_t n)
     return 0;
 }
 
+static void irqoff_clear(unsigned cpu)
+{
+    /* Clear start too, or a window straddling the reset is counted. */
+    irqoff_start[cpu] = 0;
+    irqoff_max_cyc[cpu] = 0;
+    irqoff_max_class[cpu] = 0;
+    irqoff_count[cpu] = 0;
+    memset(irqoff_hist[cpu], 0, sizeof irqoff_hist[cpu]);
+    memset(irqoff_cls_max[cpu], 0, sizeof irqoff_cls_max[cpu]);
+    memset(irqoff_cls_hist[cpu], 0, sizeof irqoff_cls_hist[cpu]);
+}
+
+/* _COST_CALIB_IRQOFF: every class, where the report prints the top three. */
+int irqoff_read(unsigned class, uint64_t *n, uint64_t *max, uint64_t *p99)
+{
+    unsigned long irqs;
+    unsigned cpu;
+
+    if (class >= LOCK_CLASS_NR)
+        return EINVAL;
+    irqs = interrupt_save();
+    cpu = get_cpunum();
+    *n = 0;
+    for (unsigned i = 0; i < IRQOFF_BUCKETS; i++)
+        *n += irqoff_cls_hist[cpu][class][i];
+    *max = irqoff_cls_max[cpu][class];
+    *p99 = *n ? (uint64_t) 2
+                    << irqoff_p99_bucket(irqoff_cls_hist[cpu][class], *n)
+              : 0;
+    interrupt_restore(irqs);
+    return EOK;
+}
+
+void irqoff_reset(void)
+{
+    unsigned long irqs = interrupt_save();
+
+    irqoff_clear(get_cpunum());
+    interrupt_restore(irqs);
+}
+
 /* Print per-CPU IRQ-off stats. Called throttled from clock_handler on the boot
  * CPU; reads other harts' slots with plain loads, stats-racy by design.
  */
@@ -190,22 +232,8 @@ void nonpreempt_report(void)
     if (!warmed) {
         warmed = 1;
 
-        for (cpu = 0; cpu < CONFIG_PROCESSORS_MAX; cpu++) {
-            unsigned i;
-
-            /* Clear start too, or a window straddling the reset is counted. */
-            irqoff_start[cpu] = 0;
-            irqoff_max_cyc[cpu] = 0;
-            irqoff_max_class[cpu] = 0;
-            irqoff_count[cpu] = 0;
-            for (i = 0; i < IRQOFF_BUCKETS; i++)
-                irqoff_hist[cpu][i] = 0;
-            for (unsigned c = 0; c < LOCK_CLASS_NR; c++) {
-                irqoff_cls_max[cpu][c] = 0;
-                for (i = 0; i < IRQOFF_BUCKETS; i++)
-                    irqoff_cls_hist[cpu][c][i] = 0;
-            }
-        }
+        for (cpu = 0; cpu < CONFIG_PROCESSORS_MAX; cpu++)
+            irqoff_clear(cpu);
         return;
     }
 

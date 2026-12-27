@@ -113,6 +113,13 @@ static inline void kspinlock_init(kspinlock_t *l,
 void irqoff_open(int class);
 void irqoff_close(void);
 int irqoff_suspend(void);
+int irqoff_read(unsigned class, uint64_t *n, uint64_t *max, uint64_t *p99);
+void irqoff_reset(void);
+
+/* Outermost acquisitions per hart since boot (/sys/kstats lock.outer_acq).
+ * Written with interrupts off by its own hart only.
+ */
+extern uint64_t lock_outer_acq[];
 #endif
 
 static inline void kspinlock_lock(kspinlock_t *l)
@@ -125,8 +132,10 @@ static inline void kspinlock_lock(kspinlock_t *l)
     pcpu_array[get_cpunum()].pc_kspin_depth++;
     l->owner_hart = (uint8_t) get_cpunum();
 #if defined(CONFIG_INSTRUMENTATION)
-    if (pcpu_array[get_cpunum()].pc_kspin_depth == 1)
+    if (pcpu_array[get_cpunum()].pc_kspin_depth == 1) {
+        lock_outer_acq[get_cpunum()]++;
         irqoff_open(l->class_id);
+    }
 #endif
 #endif
 #ifdef CONFIG_LOCK_DEBUG

@@ -405,6 +405,26 @@ struct _teardown_span_stats {
  */
 #define _COST_CALIB_PHYS 0
 #define _COST_CALIB_PENDING 1
+/* LOCK: one round of kernel/core/lock-probe.c on the caller's hart; result, addr
+ * and eoi_addr are its three spans in cycles.
+ * STAMP_ARM: clear the caller's hart's stamp ring (kernel/irq/stamp.c) and record
+ * what value names. STAMP_READ: copy the oldest unread record to the struct
+ * _irq_stamp at addr; EAGAIN when there is none, EOVERFLOW when it was
+ * overwritten (the ring holds 1024).
+ */
+#define _COST_CALIB_LOCK 2
+#define _COST_CALIB_STAMP_ARM 3
+#define _COST_CALIB_STAMP_READ 4
+/* IRQOFF: the interrupts-off windows of lock class value on the caller's hart:
+ * result is their number, addr the longest and eoi_addr the upper edge of the
+ * p99 bucket, in cycles; EINVAL past the last class. IRQOFF_RESET: start over.
+ */
+#define _COST_CALIB_IRQOFF 5
+#define _COST_CALIB_IRQOFF_RESET 6
+#define _COST_CALIB_STAMP_OFF 0
+#define _COST_CALIB_STAMP_PLIC 1  /* every PLIC claim */
+#define _COST_CALIB_STAMP_TIMER 2 /* every timer interrupt */
+#define _COST_CALIB_STAMP_QUIET 3 /* nothing; only holds the 1 s report back */
 struct _cost_calib {
     uint32_t op;
     uint32_t irq;
@@ -415,6 +435,20 @@ struct _cost_calib {
     uint64_t result;
     uint32_t pending_after;
     uint32_t reserved;
+};
+
+/* Stamps are the cycle CSR. PLIC: event is taken when an attached event has been
+ * delivered (0 for a thread attachment), extra is the length of the channel's
+ * send queue before that delivery, or NONE when nothing was queued. TIMER: event
+ * is just before the trap returns, extra the CLOCK_OWNER_* whose deadline had
+ * passed (0: a plain tick).
+ */
+#define _IRQ_STAMP_NONE 0xffffffffU
+struct _irq_stamp {
+    uint32_t seq; /* from 0 since armed */
+    uint32_t extra;
+    uint64_t entry; /* at the trap vector */
+    uint64_t event;
 };
 
 /* RTMUX_TCTL_PTE_SPAN: the page-table calls since the last reset. bytes adds up

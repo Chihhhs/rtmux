@@ -8,6 +8,7 @@
  * on the current kernel stack, where tp is already the pcpu pointer.
  */
 
+#include <generated/autoconf.h>
 #include <trap-asm.h>
 
     .section .text
@@ -26,6 +27,9 @@ __strap_entry:
     /* Recover user t6 and zero sscratch in one swap. */
     csrrw   t5, sscratch, zero
     sd      t5, REG_T6(t6)
+#ifdef CONFIG_INSTRUMENTATION
+    csrr    t5, cycle               /* t1 of kernel/irq/stamp.c; kept in t5 */
+#endif
 
     sd      sp, REG_SP(t6)
     ld      sp, TAUX_KERNEL_SP(t6)
@@ -70,6 +74,9 @@ __strap_entry:
     addi    sp, sp, -16
     sd      t6, 0(sp)
     mv      a0, t6
+#ifdef CONFIG_INSTRUMENTATION
+    mv      a1, t5
+#endif
     call    strap_handler_c
 
     /*
@@ -90,6 +97,9 @@ __strap_entry:
     sd      t5, REG_T6(sp)
 
     sd      ra,  REG_RA(sp)
+#ifdef CONFIG_INSTRUMENTATION
+    csrr    ra, cycle               /* as on the U-mode path; kept in ra */
+#endif
     addi    t5, sp, FRAME_SIZE      /* t5 = pre-trap sp */
     sd      t5,  REG_SP(sp)
     sd      gp,  REG_GP(sp)
@@ -126,6 +136,9 @@ __strap_entry:
     sd      t0, REG_SSTATUS(sp)
 
     mv      a0, sp
+#ifdef CONFIG_INSTRUMENTATION
+    mv      a1, ra
+#endif
     call    strap_handler_c
 
 .Lsmode_return:

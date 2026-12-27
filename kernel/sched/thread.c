@@ -912,7 +912,7 @@ int kcall_op_thread_ctl(thread_t *act,
         struct _cost_calib cc;
 
         if ((r = stats_copyin(act, kap->data, &cc, sizeof cc, &in_slice)) ||
-            (r = cost_calib(act->process, &cc)))
+            (r = cost_calib(act, &cc)))
             return r;
         return user_slice_copyout(&in_slice, &cc) ? EFAULT : EOK;
     }
