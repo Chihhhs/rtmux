@@ -1,0 +1,443 @@
+# Atomic memory operations of the kernel, for the option CONFIG_UP_LOCKS (task O).
+# An analysis of a158754: nothing here is a change, and no option exists yet.
+#
+# Rows of kind "elf" are every AMO, LR and SC instruction in the kernel of the
+# R0 board image (objdump, with the source line from the debug information).
+# Rows of kind "raw" are the users that take a ticket without kspinlock_lock(),
+# read from the source; most are not in the R0 image, see "note" in their text.
+# Lines are those of a158754. An LR/SC loop counts as two instructions.
+#
+# class ticket is what the option removes. The task leaves all the others as they
+# are, whether or not one hart needs them (ksys_sync_sem_post is task P's).
+# A line of "-" is a site that a commit after a158754 added.
+# sie is the interrupt enable at the operation: off, on, or - (not asked).
+#
+# What reading the sites found, for whoever codes O:
+#
+# 1. kernel/irq/core.c takes intr_slock with interrupt_lock() (lines 343, 705,
+#    727, 746) but gives it back with a bare intrspin_release() (lines 348, 717,
+#    729, 761), to keep its own rule for enabling interrupts. The task names the
+#    four acquires only. If the acquire skips the ticket and the release does
+#    not, the owner half runs ahead of the ticket half: nothing hangs, as nobody
+#    waits on it any more, but intrspin_is_locked() then reads "locked" for good.
+#    The four releases have to change with the four acquires.
+# 2. clock_slock has no ticket in R0 already: INTR_LOCK() is interrupt_disable()
+#    when PROCESSORS_MAX is 1 (kernel/include/smpswitch.h line 37). O gains
+#    nothing at clock-core.c line 501 and clock.c line 120.
+# 3. The raw SPINLOCK() users of the trace code are not linked into R0. They
+#    are in R0+i, and matter there for the correctness of the lock, not for M1.
+# 4. trace_masks.state_spin is taken both ways: by interrupt_lock() in
+#    trace/instr/trace.c and by SPINLOCK() in trace/core.c. Under O the first
+#    skips the ticket and the second does not. Each pair stays balanced, and SIE
+#    is off in both, so exclusion holds on one hart.
+# 5. The capability table has a ticket lock of its own (kernel/cap/table.c line
+#    39), for thread context with interrupts left on (cap-table.h line 86). An
+#    IPC on a capability handle takes it to pin and again to unpin
+#    (core/globals.h lines 273 and 284). It is outside the option, so that
+#    path keeps these AMOs in R1. A bound that assumes "no lock AMO in R1" would be wrong.
+#
+# Instructions in R0 by class:
+# ticket	378
+# spinlock	18
+# stats	167
+# refcount	102
+# loan	68
+# flag	42
+# claim	74
+# list	9
+# time	12
+# pte	10
+# user-word	4
+# smp	14
+# crash-print	11
+# sequence	9
+# generic	5
+# total	923
+#
+kind	class	op	count	file	line	function	sie	text
+elf	ticket	amoadd.w.aq	374	kernel/include/lock.h	123	kspinlock_lock	off	interrupt_lock(&l->spin);
+elf	ticket	amoadd.w.aq	1	kernel/irq/core.c	343	interrupt_unlink_locked	off	interrupt_lock(&intr_slock);
+elf	ticket	amoadd.w.aq	1	kernel/irq/core.c	705	interrupt_mask_claim	off	interrupt_lock(&intr_slock);
+elf	ticket	amoadd.w.aq	1	kernel/irq/core.c	727	interrupt_mask	off	interrupt_lock(&intr_slock);
+elf	ticket	amoadd.w.aq	1	kernel/irq/core.c	746	interrupt_unmask_count	off	interrupt_lock(&intr_slock);
+elf	spinlock	amoadd.w	17	kernel/cap/table.c	39	cap_lock	on	atomic_fetch_add_explicit(&lock->next, 1u, memory_order_relaxed);
+elf	spinlock	amoswap.w.aq	1	kernel/printk/kprintf.c	72	kprintf_lock	off	atomic_exchange_explicit(&kprintf_slock, 1, memory_order_acquire))
+elf	stats	amoadd.d	1	arch/riscv/cpu-misc.c	345	cpu_icache_sync_all	-	atomic_fetch_add_explicit(&icache_remote_syncs, 1, memory_order_relaxed);
+elf	stats	amoadd.d	1	arch/riscv/trap-handler.c	676	strap_handler_c	-	atomic_fetch_add_explicit(&stimer_intr_count[_mon_cpu], 1,
+elf	stats	lr.w	2	kernel/ext/load-stats.c	42	load_max_raise	-	!atomic_compare_exchange_weak_explicit(
+elf	stats	sc.w	2	kernel/ext/load-stats.c	42	load_max_raise	-	!atomic_compare_exchange_weak_explicit(
+elf	stats	amoadd.d	1	kernel/ext/load-stats.c	86	load_leave	-	atomic_fetch_add_explicit(&load_starts, 1, memory_order_relaxed);
+elf	stats	amoadd.d	1	kernel/ext/load-stats.c	87	load_leave	-	atomic_fetch_add_explicit(&load_windows, windows, memory_order_relaxed);
+elf	stats	amoadd.d	1	kernel/ext/load-stats.c	88	load_leave	-	atomic_fetch_add_explicit(&load_shootdowns, shootdowns,
+elf	stats	amoadd.d	1	kernel/ext/load-stats.c	90	load_leave	-	atomic_fetch_add_explicit(&load_icache, icache, memory_order_relaxed);
+elf	stats	amoadd.d	1	kernel/ext/load-stats.c	92	load_leave	-	atomic_fetch_add_explicit(&load_over_half, 1, memory_order_relaxed);
+elf	stats	amoadd.d	1	kernel/ipc/channel-gate.c	58	gate_holder_add_locked	-	__atomic_fetch_add(&channel_gate_overflows, 1, __ATOMIC_RELAXED);
+elf	stats	amoadd.d	1	kernel/ipc/fastmsg.c	2069	sendv_body	-	MARK_POTN_INF_LOOP();
+elf	stats	amoadd.d	1	kernel/ipc/request-current.h	45	msg_request_current	-	__atomic_fetch_add(refusals, 1, __ATOMIC_RELAXED);
+elf	stats	amoadd.d	1	kernel/object/alloc.c	147	_sreallocfunc	-	kheap_held_locked(held);
+elf	stats	amoadd.d	1	kernel/object/alloc.c	265	_sreallocfunc	-	kheap_held_locked(held);
+elf	stats	amoadd.d	2	kernel/object/alloc.c	291	kheap_held_adjust	-	atomic_fetch_add_explicit(&kheap_used_bytes,
+elf	stats	amoadd.d	9	kernel/object/alloc.c	303	heap_note	-	atomic_fetch_add_explicit(&kheap_postboot_allocs, 1, memory_order_relaxed);
+elf	stats	amoadd.d.rl	1	kernel/object/rt-heap.c	91	rt_heap_note	-	n = atomic_fetch_add_explicit(&kheap_rt_allocs, 1, memory_order_release);
+elf	stats	lr.w.aq	1	kernel/object/rt-heap.c	116	rt_heap_report	-	if (!atomic_compare_exchange_strong_explicit(
+elf	stats	sc.w	1	kernel/object/rt-heap.c	116	rt_heap_report	-	if (!atomic_compare_exchange_strong_explicit(
+elf	stats	amoadd.d	1	kernel/sync/wait.c	567	prio_chain_walk	-	(void) atomic_fetch_add_explicit(&prio_reply_depth_overflow, 1,
+elf	stats	amoswap.d.aq	1	kernel/thread/lifecycle.c	197	thread_destroy_stats_snapshot	-	TD_TAKE(join_rcu_wait_ns, join_rcu_wait_ns, __ATOMIC_ACQUIRE);
+elf	stats	amoswap.d.aq	1	kernel/thread/lifecycle.c	198	thread_destroy_stats_snapshot	-	TD_TAKE(join_pin_wait_ns, join_pin_wait_ns, __ATOMIC_ACQUIRE);
+elf	stats	amoswap.d.aq	1	kernel/thread/lifecycle.c	199	thread_destroy_stats_snapshot	-	TD_TAKE(join_active_scan_ns, join_active_scan_ns, __ATOMIC_ACQUIRE);
+elf	stats	amoswap.d.aq	1	kernel/thread/lifecycle.c	200	thread_destroy_stats_snapshot	-	TD_TAKE(join_object_free_ns, join_object_free_ns, __ATOMIC_ACQUIRE);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	203	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_wait_ns);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	204	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_enroll_ns);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	205	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_scan_ns);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	206	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_post_scan_ns);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	207	thread_destroy_stats_snapshot	-	TD_SNAP(pin_wait_ns);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	208	thread_destroy_stats_snapshot	-	TD_SNAP(active_scan_ns);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	209	thread_destroy_stats_snapshot	-	TD_SNAP(object_free_ns);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	210	thread_destroy_stats_snapshot	-	TD_SNAP(object_free_heap);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	211	thread_destroy_stats_snapshot	-	TD_SNAP(object_free_cache);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	212	thread_destroy_stats_snapshot	-	TD_SNAP(object_free_heap_ns);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	213	thread_destroy_stats_snapshot	-	TD_SNAP(object_free_cache_ns);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	214	thread_destroy_stats_snapshot	-	TD_SNAP(object_free_cache_clear_ns);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	215	thread_destroy_stats_snapshot	-	TD_SNAP(object_free_cache_link_ns);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	216	thread_destroy_stats_snapshot	-	TD_SNAP(pin_waited);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	217	thread_destroy_stats_snapshot	-	TD_SNAP(pin_skipped);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	218	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_waited);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	219	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_skipped);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	220	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_waited_ns);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	221	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_skipped_ns);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	222	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_peer_sum);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	223	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_peer_max);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	224	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_thread);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	225	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_msg);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	226	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_sys);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	227	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_channel);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	228	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_connect);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	229	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_interrupt);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	230	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_sync);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	231	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_sched);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	232	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_time);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	233	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_idle);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	234	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_dispatch);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	235	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_timer);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	236	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_fault);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	237	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_priv);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	238	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_heartbeat);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	239	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_priv_system);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	240	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_priv_vm);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	241	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_priv_ipc);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	242	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_priv_process);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	243	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_priv_thread);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	244	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_priv_pa);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	245	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_priv_pa_alloc);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	246	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_priv_pa_free);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	247	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_priv_pa_zero);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	248	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_priv_pa_info);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	249	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_priv_pa_xlat);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	250	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_priv_pa_pq);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	251	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_unstamped);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	252	thread_destroy_stats_snapshot	-	TD_SNAP(rcu_busy_other);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	253	thread_destroy_stats_snapshot	-	TD_TAKE(destroy_claim_active, claim_active, __ATOMIC_RELAXED);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	254	thread_destroy_stats_snapshot	-	TD_TAKE(destroy_claim_reserved, claim_reserved, __ATOMIC_RELAXED);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	255	thread_destroy_stats_snapshot	-	TD_TAKE(destroy_join_wake, join_wake, __ATOMIC_RELAXED);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	256	thread_destroy_stats_snapshot	-	TD_TAKE(destroy_join_wake_ns, join_wake_ns, __ATOMIC_RELAXED);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	257	thread_destroy_stats_snapshot	-	TD_TAKE(destroy_join_post_ready, join_post_ready, __ATOMIC_RELAXED);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	258	thread_destroy_stats_snapshot	-	TD_TAKE(destroy_join_post_ready_ns, join_post_ready_ns, __ATOMIC_RELAXED);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	259	thread_destroy_stats_snapshot	-	TD_TAKE(destroy_post_vector_ns, post_vector_ns, __ATOMIC_RELAXED);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	260	thread_destroy_stats_snapshot	-	TD_TAKE(destroy_post_cpu_ns, post_cpu_ns, __ATOMIC_RELAXED);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	261	thread_destroy_stats_snapshot	-	TD_TAKE(destroy_post_name_ns, post_name_ns, __ATOMIC_RELAXED);
+elf	stats	amoswap.d	1	kernel/thread/lifecycle.c	262	thread_destroy_stats_snapshot	-	TD_TAKE(destroy_post_notify_ns, post_notify_ns, __ATOMIC_RELAXED);
+elf	stats	amoswap.d.aq	1	kernel/thread/lifecycle.c	265	thread_destroy_stats_snapshot	-	__atomic_exchange_n(&thread_destroy_calls, 0, __ATOMIC_ACQUIRE);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	304	thread_destroy_stats_add	-	TD_ADD(rcu_wait_ns, rcu_wait_ns);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	305	thread_destroy_stats_add	-	TD_ADD(rcu_enroll_ns, thread_destroy_cycles_to_ns(busy->enroll_cycles));
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	306	thread_destroy_stats_add	-	TD_ADD(rcu_scan_ns, thread_destroy_cycles_to_ns(busy->scan_cycles));
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	307	thread_destroy_stats_add	-	TD_ADD(rcu_post_scan_ns,
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	309	thread_destroy_stats_add	-	TD_ADD(pin_wait_ns, pin_wait_ns);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	310	thread_destroy_stats_add	-	TD_ADD(active_scan_ns, active_scan_ns);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	311	thread_destroy_stats_add	-	TD_ADD(object_free_ns, object_free_ns);
+elf	stats	amoadd.d	2	kernel/thread/lifecycle.c	312	thread_destroy_stats_add	-	__atomic_fetch_add(object_free_heap ? &thread_destroy_object_free_heap_ns
+elf	stats	amoadd.d	2	kernel/thread/lifecycle.c	315	thread_destroy_stats_add	-	TD_ADD(object_free_cache_clear_ns, object_free_cache_clear_ns);
+elf	stats	amoadd.d	2	kernel/thread/lifecycle.c	316	thread_destroy_stats_add	-	TD_ADD(object_free_cache_link_ns, object_free_cache_link_ns);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	317	thread_destroy_stats_add	-	__atomic_fetch_add(object_free_heap ? &thread_destroy_object_free_heap
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	320	thread_destroy_stats_add	-	__atomic_fetch_add(
+elf	stats	amoadd.d	2	kernel/thread/lifecycle.c	323	thread_destroy_stats_add	-	__atomic_fetch_add(
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	326	thread_destroy_stats_add	-	__atomic_fetch_add(rcu_waited ? &thread_destroy_rcu_waited_ns
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	329	thread_destroy_stats_add	-	TD_ADD(rcu_busy_peer_sum, rcu_busy_peers);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	330	thread_destroy_stats_add	-	TD_ADD(rcu_busy_thread, busy->thread);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	331	thread_destroy_stats_add	-	TD_ADD(rcu_busy_msg, busy->msg);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	332	thread_destroy_stats_add	-	TD_ADD(rcu_busy_sys, busy->sys);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	333	thread_destroy_stats_add	-	TD_ADD(rcu_busy_channel, busy->channel);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	334	thread_destroy_stats_add	-	TD_ADD(rcu_busy_connect, busy->connect);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	335	thread_destroy_stats_add	-	TD_ADD(rcu_busy_interrupt, busy->interrupt);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	336	thread_destroy_stats_add	-	TD_ADD(rcu_busy_sync, busy->sync);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	337	thread_destroy_stats_add	-	TD_ADD(rcu_busy_sched, busy->sched);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	338	thread_destroy_stats_add	-	TD_ADD(rcu_busy_time, busy->time);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	339	thread_destroy_stats_add	-	TD_ADD(rcu_busy_idle, busy->idle);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	340	thread_destroy_stats_add	-	TD_ADD(rcu_busy_dispatch, busy->dispatch);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	341	thread_destroy_stats_add	-	TD_ADD(rcu_busy_timer, busy->timer);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	342	thread_destroy_stats_add	-	TD_ADD(rcu_busy_fault, busy->fault);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	343	thread_destroy_stats_add	-	TD_ADD(rcu_busy_priv, busy->priv);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	344	thread_destroy_stats_add	-	TD_ADD(rcu_busy_heartbeat, busy->heartbeat);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	345	thread_destroy_stats_add	-	TD_ADD(rcu_busy_priv_system, busy->priv_system);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	346	thread_destroy_stats_add	-	TD_ADD(rcu_busy_priv_vm, busy->priv_vm);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	347	thread_destroy_stats_add	-	TD_ADD(rcu_busy_priv_ipc, busy->priv_ipc);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	348	thread_destroy_stats_add	-	TD_ADD(rcu_busy_priv_process, busy->priv_process);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	349	thread_destroy_stats_add	-	TD_ADD(rcu_busy_priv_thread, busy->priv_thread);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	350	thread_destroy_stats_add	-	TD_ADD(rcu_busy_priv_pa, busy->priv_pa);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	351	thread_destroy_stats_add	-	TD_ADD(rcu_busy_priv_pa_alloc, busy->priv_pa_alloc);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	352	thread_destroy_stats_add	-	TD_ADD(rcu_busy_priv_pa_free, busy->priv_pa_free);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	353	thread_destroy_stats_add	-	TD_ADD(rcu_busy_priv_pa_zero, busy->priv_pa_zero);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	354	thread_destroy_stats_add	-	TD_ADD(rcu_busy_priv_pa_info, busy->priv_pa_info);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	355	thread_destroy_stats_add	-	TD_ADD(rcu_busy_priv_pa_xlat, busy->priv_pa_xlat);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	356	thread_destroy_stats_add	-	TD_ADD(rcu_busy_priv_pa_pq, busy->priv_pa_pq);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	357	thread_destroy_stats_add	-	TD_ADD(rcu_busy_unstamped, busy->unstamped);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	358	thread_destroy_stats_add	-	TD_ADD(rcu_busy_other, busy->other);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	359	thread_destroy_stats_add	-	__atomic_fetch_add(destroy_claim_reserved ? &thread_destroy_claim_reserved
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	363	thread_destroy_stats_add	-	TD_ADD(join_wake, 1);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	364	thread_destroy_stats_add	-	TD_ADD(join_wake_ns, join_wake_ns);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	365	thread_destroy_stats_add	-	TD_ADD(join_post_ready, 1);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	366	thread_destroy_stats_add	-	TD_ADD(join_post_ready_ns, join_post_ready_ns);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	367	thread_destroy_stats_add	-	TD_ADD(post_vector_ns, post_vector_ns);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	368	thread_destroy_stats_add	-	TD_ADD(post_cpu_ns, post_cpu_ns);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	369	thread_destroy_stats_add	-	TD_ADD(post_name_ns, post_name_ns);
+elf	stats	amoadd.d	1	kernel/thread/lifecycle.c	370	thread_destroy_stats_add	-	TD_ADD(post_notify_ns, post_notify_ns);
+elf	stats	amoadd.d.rl	1	kernel/thread/lifecycle.c	372	thread_destroy_stats_add	-	__atomic_fetch_add(&thread_destroy_join_rcu_wait_ns,
+elf	stats	amoadd.d.rl	1	kernel/thread/lifecycle.c	374	thread_destroy_stats_add	-	__atomic_fetch_add(&thread_destroy_join_pin_wait_ns,
+elf	stats	amoadd.d.rl	1	kernel/thread/lifecycle.c	376	thread_destroy_stats_add	-	__atomic_fetch_add(&thread_destroy_join_active_scan_ns,
+elf	stats	amoadd.d.rl	1	kernel/thread/lifecycle.c	378	thread_destroy_stats_add	-	__atomic_fetch_add(&thread_destroy_join_object_free_ns,
+elf	stats	lr.d	1	kernel/thread/lifecycle.c	384	thread_destroy_stats_add	-	!__atomic_compare_exchange_n(&thread_destroy_rcu_busy_peer_max,
+elf	stats	sc.d	1	kernel/thread/lifecycle.c	384	thread_destroy_stats_add	-	!__atomic_compare_exchange_n(&thread_destroy_rcu_busy_peer_max,
+elf	stats	amoadd.d.rl	1	kernel/thread/lifecycle.c	388	thread_destroy_stats_add	-	__atomic_fetch_add(&thread_destroy_calls, 1, __ATOMIC_RELEASE);
+elf	stats	amoadd.d	2	kernel/time/timer-core.c	129	timer_add_overruns	-	uint64_t old = __atomic_fetch_add(&tip->overruns, n, __ATOMIC_RELAXED);
+elf	stats	lr.d	2	kernel/time/timer-core.c	133	timer_add_overruns	-	(void) __atomic_compare_exchange_n(&tip->overruns, &wrapped, UINT64_MAX,
+elf	stats	sc.d	2	kernel/time/timer-core.c	133	timer_add_overruns	-	(void) __atomic_compare_exchange_n(&tip->overruns, &wrapped, UINT64_MAX,
+elf	stats	amoswap.d	1	kernel/time/timer.c	346	ksys_timer_info	-	overruns = __atomic_exchange_n(&tip->overruns, 0, __ATOMIC_RELAXED);
+elf	refcount	amoadd.w.aq	3	arch/riscv/trap-handler.c	573	inkernel_intr_enter	-	(void) __atomic_fetch_add(&inkernel, 1, __ATOMIC_ACQUIRE);
+elf	refcount	amoadd.w.rl	3	arch/riscv/trap-handler.c	588	inkernel_intr_leave	-	(void) __atomic_fetch_sub(&inkernel, 1, __ATOMIC_RELEASE);
+elf	refcount	lr.w.aq	7	kernel/ext/process.c	36	process_pin	-	if (__atomic_compare_exchange_n(&prp->pin_count, &count, count + 1, 0,
+elf	refcount	sc.w	7	kernel/ext/process.c	36	process_pin	-	if (__atomic_compare_exchange_n(&prp->pin_count, &count, count + 1, 0,
+elf	refcount	amoadd.w.aq	1	kernel/ext/process.c	48	process_pin_reserved	-	(void) __atomic_fetch_add(&prp->pin_count, 1, __ATOMIC_ACQUIRE);
+elf	refcount	amoadd.w.rl	19	kernel/ext/process.c	55	process_unpin	-	old = __atomic_fetch_sub(&prp->pin_count, 1, __ATOMIC_RELEASE);
+elf	refcount	lr.w.aq	5	kernel/include/core/globals.h	323	connect_link_get	-	} while (!__atomic_compare_exchange_n(&cop->links, &old, old + 1, 1,
+elf	refcount	sc.w.rl	5	kernel/include/core/globals.h	323	connect_link_get	-	} while (!__atomic_compare_exchange_n(&cop->links, &old, old + 1, 1,
+elf	refcount	amoadd.w	6	kernel/include/objects.h	391	channel_match_pin_locked	-	__atomic_add_fetch(&chp->match_pins, 1, __ATOMIC_RELAXED);
+elf	refcount	amoadd.w.rl	6	kernel/include/objects.h	397	channel_match_unpin	-	__atomic_sub_fetch(&chp->match_pins, 1, __ATOMIC_RELEASE);
+elf	refcount	amoadd.w.rl	1	kernel/ipc/connect-core.c	163	connect_client_drop	-	__atomic_add_fetch(&chp->process->reclaim_gen, 1, __ATOMIC_RELEASE);
+elf	refcount	amoadd.w.rl	1	kernel/ipc/connect.c	121	connect_reclaim_free	-	__atomic_sub_fetch(&connect_reclaim_waiting, 1, __ATOMIC_RELEASE);
+elf	refcount	amoadd.w	1	kernel/ipc/connect.c	167	connect_reclaim_dead	-	__atomic_add_fetch(&connect_reclaim_waiting, 1, __ATOMIC_RELAXED);
+elf	refcount	lr.w.aq	1	kernel/object/core.c	30	vthread_wake_pin	-	if (__atomic_compare_exchange_n(&soul->wake_refs, &refs, refs + 1,
+elf	refcount	sc.w	1	kernel/object/core.c	30	vthread_wake_pin	-	if (__atomic_compare_exchange_n(&soul->wake_refs, &refs, refs + 1,
+elf	refcount	amoadd.w.aqrl	1	kernel/object/core.c	51	vthread_wake_unpin	-	unsigned refs = __atomic_fetch_sub(&soul->wake_refs, 1, __ATOMIC_ACQ_REL);
+elf	refcount	lr.w.aq	2	kernel/object/lookup.c	68	lookup_rcvid_open	-	if (__atomic_compare_exchange_n(&rcvid_rcu_nesting[cpu], &old,
+elf	refcount	sc.w	2	kernel/object/lookup.c	68	lookup_rcvid_open	-	if (__atomic_compare_exchange_n(&rcvid_rcu_nesting[cpu], &old,
+elf	refcount	lr.w	1	kernel/object/lookup.c	169	lookup_rcvid_release	-	if (__atomic_compare_exchange_n(&rcvid_rcu_nesting[cpu], &old,
+elf	refcount	sc.w.rl	1	kernel/object/lookup.c	169	lookup_rcvid_release	-	if (__atomic_compare_exchange_n(&rcvid_rcu_nesting[cpu], &old,
+elf	refcount	amoadd.w	1	kernel/sched/dispatch.c	837	sched_ss_adjust	-	__atomic_fetch_add(&thp->ticker_using, 1u,
+elf	refcount	amoadd.w.rl	1	kernel/sched/dispatch.c	851	sched_ss_adjust	-	__atomic_fetch_sub(&thp->ticker_using, 1u, __ATOMIC_RELEASE);
+elf	refcount	amoadd.w	1	kernel/sched/policy.c	132	ksys_sched_get	-	__atomic_fetch_add(&thp->ticker_using, 1u, __ATOMIC_RELAXED);
+elf	refcount	amoadd.w	1	kernel/sched/policy.c	149	ksys_sched_get	-	__atomic_fetch_sub(&thp->ticker_using, 1u, __ATOMIC_RELAXED);
+elf	refcount	lr.w.aq	3	kernel/thread/lifecycle.c	607	tthread_pin	-	if (__atomic_compare_exchange_n(&thp->pin_count, &count, count + 1, 0,
+elf	refcount	sc.w	3	kernel/thread/lifecycle.c	607	tthread_pin	-	if (__atomic_compare_exchange_n(&thp->pin_count, &count, count + 1, 0,
+elf	refcount	amoadd.w.rl	4	kernel/thread/lifecycle.c	618	tthread_unpin	-	old = __atomic_fetch_sub(&thp->pin_count, 1, __ATOMIC_RELEASE);
+elf	refcount	amoadd.w.aqrl	1	kernel/thread/lifecycle.c	1135	thread_create	-	__atomic_add_fetch(&prp->num_active_threads, 1, __ATOMIC_ACQ_REL);
+elf	refcount	amoadd.w.aqrl	1	kernel/thread/lifecycle.c	1247	thread_exit_handover	-	unsigned remaining = (unsigned) __atomic_sub_fetch(&prp->num_active_threads,
+elf	refcount	amoadd.w	2	kernel/time/timer.c	65	timer_ref_locked	-	__atomic_add_fetch(&tip->refs, 1, __ATOMIC_RELAXED);
+elf	refcount	amoadd.w.aqrl	10	kernel/time/timer.c	87	timer_put	-	if (__atomic_sub_fetch(&tip->refs, 1, __ATOMIC_ACQ_REL) == 0)
+elf	loan	lr.d	11	kernel/include/thread-prio.h	175	thread_lend_msg	-	} while (!__atomic_compare_exchange_n(&thp->msg_loan, &old, next, false,
+elf	loan	sc.d.rl	11	kernel/include/thread-prio.h	175	thread_lend_msg	-	} while (!__atomic_compare_exchange_n(&thp->msg_loan, &old, next, false,
+elf	loan	lr.d	3	kernel/include/thread-prio.h	193	thread_end_notification_loan	-	} while (!__atomic_compare_exchange_n(&thp->msg_loan, &old, next, false,
+elf	loan	sc.d.rl	3	kernel/include/thread-prio.h	193	thread_end_notification_loan	-	} while (!__atomic_compare_exchange_n(&thp->msg_loan, &old, next, false,
+elf	loan	lr.d	1	kernel/include/thread-prio.h	214	thread_relend_msg	-	return __atomic_compare_exchange_n(&thp->msg_loan, &seen, next, false,
+elf	loan	sc.d.rl	1	kernel/include/thread-prio.h	214	thread_relend_msg	-	return __atomic_compare_exchange_n(&thp->msg_loan, &seen, next, false,
+elf	loan	lr.d	8	kernel/include/thread-prio.h	231	thread_end_msg_loan	-	if (__atomic_compare_exchange_n(&thp->msg_loan, &seen, next, false,
+elf	loan	sc.d.rl	8	kernel/include/thread-prio.h	231	thread_end_msg_loan	-	if (__atomic_compare_exchange_n(&thp->msg_loan, &seen, next, false,
+elf	loan	lr.d.aq	1	kernel/include/thread-prio.h	304	thread_serve_channel	-	if (__atomic_compare_exchange_n(&thp->pend_loan, &old,
+elf	loan	sc.d.rl	1	kernel/include/thread-prio.h	304	thread_serve_channel	-	if (__atomic_compare_exchange_n(&thp->pend_loan, &old,
+elf	loan	lr.d	9	kernel/include/thread-prio.h	324	thread_set_pend_loan_on	-	!__atomic_compare_exchange_n(&thp->pend_loan, &old,
+elf	loan	sc.d.rl	9	kernel/include/thread-prio.h	324	thread_set_pend_loan_on	-	!__atomic_compare_exchange_n(&thp->pend_loan, &old,
+elf	loan	lr.d	1	kernel/include/thread-prio.h	348	thread_raise_pend_loan	-	if (__atomic_compare_exchange_n(&thp->pend_loan, &old,
+elf	loan	sc.d.rl	1	kernel/include/thread-prio.h	348	thread_raise_pend_loan	-	if (__atomic_compare_exchange_n(&thp->pend_loan, &old,
+elf	flag	amoor.w	1	arch/riscv/cpu-misc.c	720	atomic_or	-	ATOMIC_VOID(atomic_or, unsigned, __atomic_fetch_or, v)
+elf	flag	amoand.w	1	arch/riscv/cpu-misc.c	721	atomic_clr	-	ATOMIC_VOID(atomic_clr, unsigned, __atomic_fetch_and, ~v)
+elf	flag	amoor.d	2	arch/riscv/cpu-misc.c	723	atomic_or_64	-	ATOMIC_VOID(atomic_or_64, unsigned long, __atomic_fetch_or, v)
+elf	flag	amoand.d	3	arch/riscv/cpu-misc.c	724	atomic_clr_64	-	ATOMIC_VOID(atomic_clr_64, unsigned long, __atomic_fetch_and, ~v)
+elf	flag	amoor.w.aqrl	1	arch/riscv/cpu-misc.c	727	atomic_or_value	-	ATOMIC_VALUE(atomic_or_value, __atomic_fetch_or, v)
+elf	flag	lr.w.aq	1	arch/riscv/exit.c	264	kernel_exit	-	atomic_compare_exchange_strong_explicit(
+elf	flag	sc.w.rl	1	arch/riscv/exit.c	264	kernel_exit	-	atomic_compare_exchange_strong_explicit(
+elf	flag	amoswap.w.aq	1	arch/riscv/exit.c	344	kernel_exit	-	aflags = atomic_exchange_explicit(&thp->async_flags, 0,
+elf	flag	amoor.w.rl	1	arch/riscv/exit.c	360	kernel_exit	-	atomic_fetch_or_explicit(&thp->async_flags, aflags,
+elf	flag	amoand.w	1	kernel/ext/process.c	424	kext_process_destroy	-	__atomic_fetch_and(
+elf	flag	amoswap.d.aqrl	1	kernel/ext/process.c	494	kext_process_destroy	-	__atomic_exchange_n(&prp->debugger, NULL, __ATOMIC_ACQ_REL);
+elf	flag	amoand.w.aqrl	5	kernel/include/core/macros.h	696	intr_take_pending	-	return __atomic_fetch_and(&thp->flags, ~RTMUX_FLG_THR_INTR_MARK,
+elf	flag	amoand.w	1	kernel/ipc/connect.c	1302	ksys_connect_flags	-	(void) __atomic_and_fetch(&cop->rights,
+elf	flag	amoand.w.aqrl	1	kernel/irq/core.c	525	interrupt_heir_replay	-	unsigned woken = __atomic_fetch_and(
+elf	flag	amoor.w.rl	1	kernel/sched/dispatch.c	-	ready_default	-	later than a158754: atomic_fetch_or_explicit(&act->async_flags, RTMUX_ATF_SMP_RESCHED,
+elf	flag	amoor.w.rl	2	kernel/sched/dispatch.c	1280	force_ready_post_cancel	-	atomic_fetch_or_explicit(&thp->async_flags, RTMUX_ATF_CANCEL,
+elf	flag	amoor.w.rl	2	kernel/sched/dispatch.c	3029	sched_post_yield_tail	-	atomic_fetch_or_explicit(&act->async_flags, RTMUX_ATF_SMP_RESCHED,
+elf	flag	amoor.w.rl	1	kernel/sched/dispatch.c	3107	yield_default	-	atomic_fetch_or_explicit(&act->async_flags, RTMUX_ATF_TIMESLICE,
+elf	flag	amoor.w.rl	1	kernel/sched/dispatch.c	3403	adjust_priority_default	-	atomic_fetch_or_explicit(&act->async_flags,
+elf	flag	amoor.w.rl	1	kernel/sched/thread.c	482	ksys_thread_cancel	-	atomic_fetch_or_explicit(&thp->async_flags, RTMUX_ATF_CANCEL,
+elf	flag	amoor.w.aqrl	8	kernel/sync/wait.c	712	sync_track_owner	-	unsigned old = atomic_fetch_or_explicit(
+elf	flag	amoor.w.aqrl	1	kernel/sync/wait.c	1876	sync_thread_cleanup	-	unsigned old = atomic_fetch_or_explicit(
+elf	flag	amoswap.w.aqrl	1	kernel/time/clock-core.c	48	clock_catch_up	-	if (!__atomic_exchange_n(&clock_boot_missed, 0, __ATOMIC_ACQ_REL))
+elf	flag	amoadd.d.rl	1	kernel/time/clock-core.c	177	clock_handler	-	__atomic_fetch_add(&act->process->system_time, elapsed_nsec,
+elf	flag	amoor.w.rl	2	kernel/time/clock-core.c	248	clock_handler	-	atomic_fetch_or_explicit(&act->async_flags,
+elf	claim	lr.d	1	kernel/cap/table.c	85	rtmux_cap_sweep_begin	-	if (!atomic_compare_exchange_strong_explicit(&cap_swept[sweeper], &idle,
+elf	claim	sc.d	1	kernel/cap/table.c	85	rtmux_cap_sweep_begin	-	if (!atomic_compare_exchange_strong_explicit(&cap_swept[sweeper], &idle,
+elf	claim	lr.d.aq	1	kernel/ext/debug.c	170	kext_debug_process	-	__atomic_compare_exchange_n(
+elf	claim	sc.d.rl	1	kernel/ext/debug.c	170	kext_debug_process	-	__atomic_compare_exchange_n(
+elf	claim	lr.d	1	kernel/ext/debug.c	379	kext_debug_attach	-	__atomic_compare_exchange_n(&prp->debugger, &none, dep, 0,
+elf	claim	sc.d.rl	1	kernel/ext/debug.c	379	kext_debug_attach	-	__atomic_compare_exchange_n(&prp->debugger, &none, dep, 0,
+elf	claim	amoswap.d.aqrl	1	kernel/ext/debug.c	486	kext_debug_detach	-	dep = __atomic_exchange_n(&prp->debugger, NULL, __ATOMIC_ACQ_REL);
+elf	claim	lr.w.aq	5	kernel/include/core/globals.h	221	connect_reap_claim	-	return __atomic_exchange_n(&cop->reaped, 1, __ATOMIC_ACQ_REL) == 0;
+elf	claim	sc.w.rl	5	kernel/include/core/globals.h	221	connect_reap_claim	-	return __atomic_exchange_n(&cop->reaped, 1, __ATOMIC_ACQ_REL) == 0;
+elf	claim	lr.d.aq	6	kernel/include/objects.h	982	thread_wake_claim	-	return __atomic_compare_exchange_n(&thp->wake_token, &open, 0, 0,
+elf	claim	sc.d.rl	6	kernel/include/objects.h	982	thread_wake_claim	-	return __atomic_compare_exchange_n(&thp->wake_token, &open, 0, 0,
+elf	claim	lr.d.aq	6	kernel/include/thread-prio.h	280	thread_client_departed	-	if (!__atomic_compare_exchange_n(&srv->client, &expect, NULL, false,
+elf	claim	sc.d.rl	6	kernel/include/thread-prio.h	280	thread_client_departed	-	if (!__atomic_compare_exchange_n(&srv->client, &expect, NULL, false,
+elf	claim	lr.w.aq	1	kernel/init/roottask.c	43	ksys_start_roottask_umode	-	if (atomic_exchange_explicit(&roottask_launch_started, true,
+elf	claim	sc.w.rl	1	kernel/init/roottask.c	43	ksys_start_roottask_umode	-	if (atomic_exchange_explicit(&roottask_launch_started, true,
+elf	claim	lr.w.aq	2	kernel/ipc/connect.c	74	connect_unreserve	-	if (cop && __atomic_exchange_n(&cop->nresv, 0, __ATOMIC_ACQ_REL))
+elf	claim	sc.w.rl	2	kernel/ipc/connect.c	74	connect_unreserve	-	if (cop && __atomic_exchange_n(&cop->nresv, 0, __ATOMIC_ACQ_REL))
+elf	claim	lr.w	1	kernel/ipc/connect.c	614	ksys_connect_attach	-	if (__atomic_exchange_n(&cop->nresv, 0, __ATOMIC_RELAXED))
+elf	claim	sc.w	1	kernel/ipc/connect.c	614	ksys_connect_attach	-	if (__atomic_exchange_n(&cop->nresv, 0, __ATOMIC_RELAXED))
+elf	claim	lr.d.aq	1	kernel/ipc/message-core.c	484	remote_ipc_end	-	if (!__atomic_compare_exchange_n(&thp->blocked_on, &expected, NULL,
+elf	claim	sc.d.rl	1	kernel/ipc/message-core.c	484	remote_ipc_end	-	if (!__atomic_compare_exchange_n(&thp->blocked_on, &expected, NULL,
+elf	claim	lr.d.aq	1	kernel/ipc/message-core.c	863	msg_request_answered	-	(void) __atomic_compare_exchange_n(&replier->rcv_key, &expect, 0, false,
+elf	claim	sc.d.rl	1	kernel/ipc/message-core.c	863	msg_request_answered	-	(void) __atomic_compare_exchange_n(&replier->rcv_key, &expect, 0, false,
+elf	claim	lr.d.aq	1	kernel/ipc/message-core.c	873	msg_request_answered	-	(void) __atomic_compare_exchange_n(&server->rcv_key, &expect, 0, false,
+elf	claim	sc.d.rl	1	kernel/ipc/message-core.c	873	msg_request_answered	-	(void) __atomic_compare_exchange_n(&server->rcv_key, &expect, 0, false,
+elf	claim	lr.d.aq	1	kernel/ipc/message-core.c	1019	thread_disown_client	-	(void) __atomic_compare_exchange_n(&client->args.ms.server, &expect,
+elf	claim	sc.d.rl	1	kernel/ipc/message-core.c	1019	thread_disown_client	-	(void) __atomic_compare_exchange_n(&client->args.ms.server, &expect,
+elf	claim	amoor.w.aqrl	1	kernel/object/core.c	61	vthread_retire	-	if (__atomic_fetch_or(&soul->wake_refs, VTHREAD_RETIRED,
+elf	claim	lr.d.aq	1	kernel/sched/dispatch.c	1868	force_ready_body	-	!__atomic_compare_exchange_n(&thp->blocked_on, &expected, NULL,
+elf	claim	sc.d.rl	1	kernel/sched/dispatch.c	1868	force_ready_body	-	!__atomic_compare_exchange_n(&thp->blocked_on, &expected, NULL,
+elf	claim	lr.w.aq	2	kernel/sched/thread.c	20	thread_reserve_destroy	-	return __atomic_compare_exchange_n(&thp->destroy_claim, &expected,
+elf	claim	sc.w.rl	2	kernel/sched/thread.c	20	thread_reserve_destroy	-	return __atomic_compare_exchange_n(&thp->destroy_claim, &expected,
+elf	claim	lr.d.aq	3	kernel/thread/lifecycle.c	1196	fpu_drop_claims	-	__atomic_compare_exchange_n(&pcpu_array[c].pc_active_fpu, &me, NULL, 0,
+elf	claim	sc.d.rl	3	kernel/thread/lifecycle.c	1196	fpu_drop_claims	-	__atomic_compare_exchange_n(&pcpu_array[c].pc_active_fpu, &me, NULL, 0,
+elf	claim	lr.w.aq	2	kernel/thread/lifecycle.c	1521	thread_destroy	-	while (!__atomic_compare_exchange_n(
+elf	claim	sc.w.rl	2	kernel/thread/lifecycle.c	1521	thread_destroy	-	while (!__atomic_compare_exchange_n(
+elf	list	lr.d	1	kernel/sync/rcu.c	33	rcu_sched_defer	-	} while (!__atomic_compare_exchange_n(&rcu_sched_deferred, &first, head, 1,
+elf	list	sc.d.rl	1	kernel/sync/rcu.c	33	rcu_sched_defer	-	} while (!__atomic_compare_exchange_n(&rcu_sched_deferred, &first, head, 1,
+elf	list	amoswap.d.aqrl	2	kernel/sync/rcu.c	44	rcu_sched_deferred_take	-	return __atomic_exchange_n(&rcu_sched_deferred, NULL, __ATOMIC_ACQ_REL);
+elf	list	lr.d	2	kernel/thread/lifecycle.c	1374	thread_reap_push	-	} while (!__atomic_compare_exchange_n(&thread_reap_list, &head, first, 1,
+elf	list	sc.d.rl	2	kernel/thread/lifecycle.c	1374	thread_reap_push	-	} while (!__atomic_compare_exchange_n(&thread_reap_list, &head, first, 1,
+elf	list	amoswap.d.aq	1	kernel/thread/lifecycle.c	1427	thread_reap_poll	-	thp = __atomic_exchange_n(&thread_reap_list, NULL, __ATOMIC_ACQUIRE);
+elf	time	amoadd.w.rl	1	arch/riscv/cpu-misc.c	856	arch_timer_load	-	atomic_fetch_add_explicit(&timer_base_seq, 1u, memory_order_release);
+elf	time	amoadd.w.rl	1	arch/riscv/cpu-misc.c	861	arch_timer_load	-	atomic_fetch_add_explicit(&timer_base_seq, 1u, memory_order_release);
+elf	time	amoadd.d	1	kernel/sched/dispatch.c	509	sched_account_switch	-	__atomic_fetch_add(&act->process->running_time, delta,
+elf	time	amoadd.d	1	kernel/sched/dispatch.c	527	sched_account_switch	-	__atomic_fetch_add(&ss->consumed, delta, __ATOMIC_RELAXED);
+elf	time	lr.d	1	kernel/sched/dispatch.c	528	sched_account_switch	-	while (!__atomic_compare_exchange_n(
+elf	time	sc.d	1	kernel/sched/dispatch.c	528	sched_account_switch	-	while (!__atomic_compare_exchange_n(
+elf	time	amoadd.w	1	kernel/sched/dispatch.c	3144	resched_default	-	__atomic_fetch_add(&act->ticker_using, 1u, __ATOMIC_RELAXED);
+elf	time	amoadd.w	1	kernel/sched/dispatch.c	3150	resched_default	-	__atomic_fetch_sub(&act->ticker_using, 1u, __ATOMIC_RELAXED);
+elf	time	lr.d	1	kernel/sched/dispatch.c	3182	resched_default	-	if (run > cpu_max && __atomic_compare_exchange_n(
+elf	time	sc.d	1	kernel/sched/dispatch.c	3182	resched_default	-	if (run > cpu_max && __atomic_compare_exchange_n(
+elf	time	lr.d	1	kernel/time/timer-core.c	179	timer_note_deadline	-	} while (!atomic_compare_exchange_weak_explicit(
+elf	time	sc.d	1	kernel/time/timer-core.c	179	timer_note_deadline	-	} while (!atomic_compare_exchange_weak_explicit(
+elf	pte	lr.d.aq	1	arch/riscv/include/sv39-lookup.h	283	sv39_manip_pages	-	} while (!__atomic_compare_exchange_n(
+elf	pte	sc.d.rl	1	arch/riscv/include/sv39-lookup.h	283	sv39_manip_pages	-	} while (!__atomic_compare_exchange_n(
+elf	pte	lr.d.aq	1	arch/riscv/include/sv39-lookup.h	304	sv39_manip_pages	-	while (!__atomic_compare_exchange_n(
+elf	pte	sc.d.rl	1	arch/riscv/include/sv39-lookup.h	304	sv39_manip_pages	-	while (!__atomic_compare_exchange_n(
+elf	pte	amoand.d.aqrl	1	arch/riscv/include/sv39-lookup.h	428	sv39_clean_pages	-	__atomic_fetch_and(pte, ~PTE_D, __ATOMIC_ACQ_REL);
+elf	pte	amoswap.d.aqrl	1	arch/riscv/include/sv39-lookup.h	450	sv39_harvest_pages	-	e = __atomic_exchange_n(pte, (pte_t) 0, __ATOMIC_ACQ_REL);
+elf	pte	lr.d.aq	1	arch/riscv/trap-handler.c	119	user_fault_stale	-	!__atomic_compare_exchange_n(pte, &e, e | PTE_D, 0,
+elf	pte	sc.d.rl	1	arch/riscv/trap-handler.c	119	user_fault_stale	-	!__atomic_compare_exchange_n(pte, &e, e | PTE_D, 0,
+elf	pte	lr.d.aq	1	kernel/mm/map-xfer.c	322	xfer_stored_locked	-	!__atomic_compare_exchange_n(pte, &e, e | PTE_D, 0,
+elf	pte	sc.d.rl	1	kernel/mm/map-xfer.c	322	xfer_stored_locked	-	!__atomic_compare_exchange_n(pte, &e, e | PTE_D, 0,
+elf	user-word	lr.d	1	kernel/ext/as-memcpy.c	27	page_merge_cas	-	__asm__ volatile(
+elf	user-word	sc.d	1	kernel/ext/as-memcpy.c	27	page_merge_cas	-	__asm__ volatile(
+elf	user-word	amoadd.d.aqrl	1	kernel/sync/wait.c	2608	ksys_sync_sem_post	-	(void) __atomic_fetch_add(&sem->count, 1, __ATOMIC_SEQ_CST);
+elf	user-word	amoor.w.aqrl	1	kernel/xfer/copy.c	89	xfer_user_word	-	old = rmw ? __atomic_fetch_or(uaddr, bits, __ATOMIC_SEQ_CST)
+elf	smp	amoadd.w	1	arch/riscv/cpu-misc.c	277	send_ipi	-	if (__atomic_fetch_add(&pcpu_array[cpu].pc_ipi_refused, 1,
+elf	smp	amoor.w.rl	1	arch/riscv/cpu-misc.c	284	send_ipi	-	atomic_fetch_or_explicit(&pcpu_array[cpu].pc_ipicmds, (unsigned) cmd,
+elf	smp	lr.w.aq	1	arch/riscv/cpu-misc.c	432	cpu_idle	-	if (!__atomic_compare_exchange_n(&smp_slot[cpu], &st, SMP_SLOT_JOINED,
+elf	smp	sc.w.rl	1	arch/riscv/cpu-misc.c	432	cpu_idle	-	if (!__atomic_compare_exchange_n(&smp_slot[cpu], &st, SMP_SLOT_JOINED,
+elf	smp	amoor.d.rl	1	arch/riscv/cpu-misc.c	445	cpu_idle	-	__atomic_or_fetch(&online_cpu_mask, 1ULL << cpu, __ATOMIC_RELEASE);
+elf	smp	lr.w.aq	1	arch/riscv/cpu-misc.c	516	cpu_idle	-	atomic_compare_exchange_strong_explicit(
+elf	smp	sc.w.rl	1	arch/riscv/cpu-misc.c	516	cpu_idle	-	atomic_compare_exchange_strong_explicit(
+elf	smp	amoswap.w.aqrl	1	arch/riscv/cpu-misc.c	641	_smpstart	-	__asm__ volatile(
+elf	smp	amoadd.w	1	arch/riscv/startup/head.S	50	_head_start	-	amoadd.w a3, a2, (a3)
+elf	smp	amoswap.w.aq	1	arch/riscv/trap-handler.c	249	ipi_handler	-	uint32_t cmds = atomic_exchange_explicit(&pcpu_array[cpu].pc_ipicmds, 0,
+elf	smp	amoand.d.rl	1	arch/riscv/trap-handler.c	275	ipi_handler	-	__atomic_and_fetch(&online_cpu_mask, ~bit, __ATOMIC_RELEASE);
+elf	smp	amoand.d.rl	1	arch/riscv/trap-handler.c	276	ipi_handler	-	__atomic_and_fetch(&legal_cpu_bitmask, ~bit, __ATOMIC_RELEASE);
+elf	smp	amoor.w.rl	1	arch/riscv/trap-handler.c	320	ipi_handler	-	atomic_fetch_or_explicit(&cur->async_flags, RTMUX_ATF_SMP_RESCHED,
+elf	smp	amoor.d.rl	1	kernel/core/idle.c	216	idle	-	__atomic_or_fetch(&online_cpu_mask, 1ULL << cpu, __ATOMIC_RELEASE);
+elf	crash-print	amoadd.d	1	kernel/printk/kprintf.c	418	kprintf_rl_admit	-	unsigned long n = __atomic_add_fetch(&rl->events, 1, __ATOMIC_RELAXED);
+elf	crash-print	lr.d	1	kernel/printk/kprintf.c	427	kprintf_rl_admit	-	!__atomic_compare_exchange_n(&rl->next_tick, &next,
+elf	crash-print	sc.d	1	kernel/printk/kprintf.c	427	kprintf_rl_admit	-	!__atomic_compare_exchange_n(&rl->next_tick, &next,
+elf	crash-print	lr.d	1	kernel/printk/kprintf.c	438	kprintf_rl_admit	-	!__atomic_compare_exchange_n(&rl->printed_at, &prev, n, false,
+elf	crash-print	sc.d	1	kernel/printk/kprintf.c	438	kprintf_rl_admit	-	!__atomic_compare_exchange_n(&rl->printed_at, &prev, n, false,
+elf	crash-print	amoor.d.rl	2	kernel/printk/kprintf.c	642	crash_mark_entered	-	atomic_fetch_or_explicit(&crash_entered_mask, 1ULL << cpu,
+elf	crash-print	lr.d.aq	1	kernel/printk/kprintf.c	672	crash_enter_self	-	if (atomic_compare_exchange_strong_explicit(&crash_peers_at_entry, &set,
+elf	crash-print	sc.d.rl	1	kernel/printk/kprintf.c	672	crash_enter_self	-	if (atomic_compare_exchange_strong_explicit(&crash_peers_at_entry, &set,
+elf	crash-print	amoor.d.aqrl	1	kernel/printk/kprintf.c	796	crash_rendezvous	-	atomic_fetch_or_explicit(&crash_arrived_mask, 1ULL << get_cpunum(),
+elf	crash-print	amoswap.w.aq	1	kernel/printk/kprintf.c	822	crash_rendezvous	-	if (atomic_exchange_explicit(&crash_printer_picked, 1,
+elf	sequence	amoadd.w.aqrl	4	kernel/include/objects.h	953	thread_note_wakeup	-	__atomic_fetch_add(&thp->wake_seq, 1, __ATOMIC_ACQ_REL);
+elf	sequence	amoadd.d	1	kernel/ipc/message-core.c	94	keydata_draw	-	v[4] = __atomic_add_fetch(&keydata_ctr, 1, __ATOMIC_RELAXED);
+elf	sequence	amoxor.d	1	kernel/ipc/message-core.c	111	keydata_stir	-	__atomic_fetch_xor(&keydata_pool[0], clock_cycles() * 0x9e3779b97f4a7c15ULL,
+elf	sequence	amoadd.d	1	kernel/ipc/message-core.c	820	msg_request_begin	-	__atomic_store_n(&sender->req_gen,
+elf	sequence	lr.d	1	kernel/ipc/message.c	550	keydata_charge	-	if (__atomic_compare_exchange_n(keyp, &word, next, false,
+elf	sequence	sc.d	1	kernel/ipc/message.c	550	keydata_charge	-	if (__atomic_compare_exchange_n(keyp, &word, next, false,
+elf	generic	amoadd.w	1	arch/riscv/cpu-misc.c	722	atomic_add	-	ATOMIC_VOID(atomic_add, unsigned, __atomic_fetch_add, v)
+elf	generic	amoadd.w.aqrl	1	arch/riscv/cpu-misc.c	725	atomic_add_value	-	ATOMIC_VALUE(atomic_add_value, __atomic_fetch_add, v)
+elf	generic	amoadd.w.aqrl	1	arch/riscv/cpu-misc.c	726	atomic_sub_value	-	ATOMIC_VALUE(atomic_sub_value, __atomic_fetch_sub, v)
+elf	generic	lr.d.aq	1	arch/riscv/cpu-misc.c	734	_mux_smp_cmpxchg_ul	-	__asm__ volatile(
+elf	generic	sc.d.rl	1	arch/riscv/cpu-misc.c	734	_mux_smp_cmpxchg_ul	-	__asm__ volatile(
+raw	ticket	-	-	kernel/irq/core.c	343	interrupt_unlink_locked	off	interrupt_lock(&intr_slock); ; note: in R0; bare release
+raw	ticket	-	-	kernel/irq/core.c	348	interrupt_unlink_locked	off	intrspin_release(&intr_slock); ; note: in R0; bare release
+raw	ticket	-	-	kernel/irq/core.c	705	interrupt_mask_claim	off	interrupt_lock(&intr_slock); ; note: in R0; bare release
+raw	ticket	-	-	kernel/irq/core.c	717	interrupt_mask_claim	off	intrspin_release(&intr_slock); ; note: in R0; bare release
+raw	ticket	-	-	kernel/irq/core.c	727	interrupt_mask	off	interrupt_lock(&intr_slock); ; note: in R0; bare release
+raw	ticket	-	-	kernel/irq/core.c	729	interrupt_mask	off	intrspin_release(&intr_slock); ; note: in R0; bare release
+raw	ticket	-	-	kernel/irq/core.c	746	interrupt_unmask_count	off	interrupt_lock(&intr_slock); ; note: in R0; skipped before pc_alive; bare release
+raw	ticket	-	-	kernel/irq/core.c	761	interrupt_unmask_count	off	intrspin_release(&intr_slock); ; note: in R0; skipped before pc_alive; bare release
+raw	ticket	-	-	kernel/time/clock-core.c	501	clock_resolution	off	INTR_LOCK(&clock_slock); ; note: no ticket when PROCESSORS_MAX is 1
+raw	ticket	-	-	kernel/time/clock-core.c	504	clock_resolution	off	INTR_UNLOCK(&clock_slock); ; note: no ticket when PROCESSORS_MAX is 1
+raw	ticket	-	-	kernel/time/clock.c	120	ksys_clock_time	off	INTR_LOCK(&clock_slock); ; note: no ticket when PROCESSORS_MAX is 1
+raw	ticket	-	-	kernel/time/clock.c	125	ksys_clock_time	off	INTR_UNLOCK(&clock_slock); ; note: no ticket when PROCESSORS_MAX is 1
+raw	ticket	-	-	kernel/trace/core.c	39	trace_rearm	off	SPINLOCK(&b_p->h.spin); ; note: +i only; every caller has SIE off and state_spin held
+raw	ticket	-	-	kernel/trace/core.c	44	trace_rearm	off	SPINUNLOCK(&b_p->h.spin); ; note: +i only; every caller has SIE off and state_spin held
+raw	ticket	-	-	kernel/trace/core.c	132	trace_flushbuffer	off	SPINLOCK(&trace_masks.state_spin); ; note: +i only; interrupt_disable at line 131
+raw	ticket	-	-	kernel/trace/core.c	133	trace_flushbuffer	off	SPINLOCK(&tracebuf->h.spin); ; note: +i only; interrupt_disable at line 131
+raw	ticket	-	-	kernel/trace/core.c	141	trace_flushbuffer	off	SPINUNLOCK(&tracebuf->h.spin); ; note: +i only; interrupt_disable at line 131
+raw	ticket	-	-	kernel/trace/core.c	143	trace_flushbuffer	off	SPINUNLOCK(&trace_masks.state_spin); ; note: +i only; interrupt_disable at line 131
+raw	ticket	-	-	kernel/trace/core.c	148	trace_flushbuffer	off	SPINUNLOCK(&tracebuf->h.spin); ; note: +i only; interrupt_disable at line 131
+raw	ticket	-	-	kernel/trace/core.c	149	trace_flushbuffer	off	SPINUNLOCK(&trace_masks.state_spin); ; note: +i only; interrupt_disable at line 131
+raw	ticket	-	-	kernel/trace/core.c	449	add_trace_event	off	SPINLOCK(&trace_masks.state_spin); ; note: +i only; interrupt_disable at line 447
+raw	ticket	-	-	kernel/trace/core.c	453	add_trace_event	off	SPINUNLOCK(&trace_masks.state_spin); ; note: +i only; interrupt_disable at line 447
+raw	ticket	-	-	kernel/trace/core.c	459	add_trace_event	off	SPINUNLOCK(&trace_masks.state_spin); ; note: +i only; interrupt_disable at line 447
+raw	ticket	-	-	kernel/trace/core.c	463	add_trace_event	off	SPINLOCK(&t_b_p->h.spin); ; note: +i only; interrupt_disable at line 447
+raw	ticket	-	-	kernel/trace/core.c	469	add_trace_event	off	SPINUNLOCK(&t_b_p->h.spin); ; note: +i only; interrupt_disable at line 447
+raw	ticket	-	-	kernel/trace/core.c	471	add_trace_event	off	SPINUNLOCK(&trace_masks.state_spin); ; note: +i only; interrupt_disable at line 447
+raw	ticket	-	-	kernel/trace/core.c	477	add_trace_event	off	SPINUNLOCK(&trace_masks.state_spin); ; note: +i only; interrupt_disable at line 447
+raw	ticket	-	-	kernel/trace/core.c	478	add_trace_event	off	SPINUNLOCK(&t_b_p->h.spin); ; note: +i only; interrupt_disable at line 447
+raw	ticket	-	-	kernel/trace/core.c	484	add_trace_event	off	SPINUNLOCK(&trace_masks.state_spin); ; note: +i only; interrupt_disable at line 447
+raw	ticket	-	-	kernel/trace/core.c	487	add_trace_event	off	SPINUNLOCK(&trace_masks.state_spin); ; note: +i only; interrupt_disable at line 447
+raw	ticket	-	-	kernel/trace/core.c	524	add_trace_event	off	SPINUNLOCK(&t_b_p->h.spin); ; note: +i only; interrupt_disable at line 447
+raw	ticket	-	-	kernel/trace/core.c	529	add_trace_event	off	SPINLOCK(&trace_masks.state_spin); ; note: +i only; interrupt_disable at line 528
+raw	ticket	-	-	kernel/trace/core.c	533	add_trace_event	off	SPINLOCK(&t_b_p->h.spin); ; note: +i only; interrupt_disable at line 528
+raw	ticket	-	-	kernel/trace/core.c	535	add_trace_event	off	SPINUNLOCK(&t_b_p->h.spin); ; note: +i only; interrupt_disable at line 528
+raw	ticket	-	-	kernel/trace/core.c	539	add_trace_event	off	SPINUNLOCK(&trace_masks.state_spin); ; note: +i only; interrupt_disable at line 528
+raw	ticket	-	-	kernel/trace/core.c	546	add_trace_event	off	SPINUNLOCK(&trace_masks.state_spin); ; note: +i only; interrupt_disable at line 528
+raw	ticket	-	-	kernel/trace/instr/trace.c	153	trace_ring_span	off	interrupt_lock(&trace_masks.state_spin); ; note: +i only
+raw	ticket	-	-	kernel/trace/instr/trace.c	158	trace_ring_span	off	interrupt_unlock(&trace_masks.state_spin); ; note: +i only
+raw	ticket	-	-	kernel/trace/instr/trace.c	664	ksys_trace_event	off	SPINLOCK(&trace_masks.state_spin); ; note: +i only; interrupt_disable at line 663, one spin per buffer
+raw	ticket	-	-	kernel/trace/instr/trace.c	667	ksys_trace_event	off	SPINUNLOCK(&trace_masks.state_spin); ; note: +i only; interrupt_disable at line 663, one spin per buffer
+raw	ticket	-	-	kernel/trace/instr/trace.c	674	ksys_trace_event	off	SPINLOCK(&b_p->h.spin); ; note: +i only; interrupt_disable at line 663, one spin per buffer
+raw	ticket	-	-	kernel/trace/instr/trace.c	678	ksys_trace_event	off	SPINUNLOCK(&b_p->h.spin); ; note: +i only; interrupt_disable at line 663, one spin per buffer
+raw	ticket	-	-	kernel/trace/instr/trace.c	681	ksys_trace_event	off	SPINUNLOCK(&trace_masks.state_spin); ; note: +i only; interrupt_disable at line 663, one spin per buffer
+raw	ticket	-	-	kernel/trace/instr/trace.c	723	ksys_trace_event	off	interrupt_lock(&trace_masks.state_spin); ; note: +i only
+raw	ticket	-	-	kernel/trace/instr/trace.c	725	ksys_trace_event	off	interrupt_unlock(&trace_masks.state_spin); ; note: +i only
+raw	ticket	-	-	kernel/trace/instr/trace.c	728	ksys_trace_event	off	interrupt_unlock(&trace_masks.state_spin); ; note: +i only
+raw	ticket	-	-	kernel/trace/instr/trace.c	740	ksys_trace_event	off	interrupt_lock(&trace_masks.state_spin); ; note: +i only
+raw	ticket	-	-	kernel/trace/instr/trace.c	742	ksys_trace_event	off	interrupt_unlock(&trace_masks.state_spin); ; note: +i only
+raw	ticket	-	-	kernel/trace/instr/trace.c	748	ksys_trace_event	off	interrupt_unlock(&trace_masks.state_spin); ; note: +i only
+raw	ticket	-	-	kernel/trace/instr/trace.c	755	ksys_trace_event	off	interrupt_unlock(&trace_masks.state_spin); ; note: +i only
+raw	ticket	-	-	kernel/trace/instr/trace.c	771	ksys_trace_event	off	interrupt_lock(&trace_masks.state_spin); ; note: +i only
+raw	ticket	-	-	kernel/trace/instr/trace.c	773	ksys_trace_event	off	interrupt_unlock(&trace_masks.state_spin); ; note: +i only
+raw	ticket	-	-	kernel/trace/instr/trace.c	790	ksys_trace_event	off	interrupt_lock(&trace_masks.state_spin); ; note: +i only
+raw	ticket	-	-	kernel/trace/instr/trace.c	793	ksys_trace_event	off	interrupt_unlock(&trace_masks.state_spin); ; note: +i only
+raw	ticket	-	-	kernel/trace/instr/trace.c	800	ksys_trace_event	off	interrupt_unlock(&trace_masks.state_spin); ; note: +i only
+raw	ticket	-	-	kernel/trace/instr/trace.c	821	ksys_trace_event	off	interrupt_lock(&trace_masks.state_spin); ; note: +i only
+raw	ticket	-	-	kernel/trace/instr/trace.c	824	ksys_trace_event	off	interrupt_unlock(&trace_masks.state_spin); ; note: +i only

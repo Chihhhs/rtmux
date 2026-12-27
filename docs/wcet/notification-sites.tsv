@@ -1,0 +1,80 @@
+# Every place that touches a channel's send queue, for CONFIG_NOTIFY_INDEX (task S).
+# An analysis of a158754: nothing here is a change, and no option exists yet.
+# From: git grep -n -E 'send_queue|channel_send_add_locked|channel_send_rem_locked|pril_rem|pril_add' a158754 -- kernel
+# Comments, prototypes and the two function definitions of misc.c are left out,
+# except where a row says so.
+#
+# kind   add, rem, rekey (an entry changes in place), scan (read only),
+#        body (the helper itself), other-list (not a send queue).
+# entry  what the queued entry can be: notification, thread (THREAD, VTHREAD),
+#        both. Only TYPE_NOTIFICATION is indexed; a VNOTIFICATION is not.
+# lock   the lock held there.
+# index  what the trees need there. "helper" is work done once inside
+#        channel_send_add_locked()/channel_send_rem_locked(), so the caller
+#        needs no change; "own" is code of its own at that line.
+#
+# What reading the sites found, for whoever codes S:
+#
+# 1. All adds and removals go through the two helpers of message-core.c, and
+#    all their callers hold chp->lock. The trees can be kept in the helpers,
+#    with a test of the type, since most callers pass a thread.
+# 2. One change does not go through them: REPLACE writes value and gen in place
+#    (notification.c lines 74-75). Both are keys. It is the only row "own" and
+#    the easy one to forget.
+# 3. The count changes in place too (lines 88 and 172, and notification_remove at
+#    line 410), but it is no key, so the trees stay as they are.
+# 4. notification_add_reserved() reprioritizes with rem, a new priority, add
+#    (lines 166-168) and leaves TYPE_FLAG_FIRST as it was. So the key has to be
+#    computed from the entry after the write, never from the "priority" argument.
+# 5. Rejection comes before the entry exists (lines 95, 108, 179), so there is
+#    nothing to undo. Storage is given back only by notification_free(), which
+#    unlinks first (lines 403-404).
+# 6. The REPLACE and UNIQUE scan stops at the first entry of another raw
+#    priority, and the tree at the first of another PRIL_PRIORITY. They differ
+#    only for a send with BOOST and REPLACE or UNIQUE; none exists: the two
+#    options are set at fastmsg.c lines 2617 and 2619 only, without BOOST.
+# 7. Three scans over the whole queue stay linear under the option as the task
+#    states it: receive_candidate() for a notification-only receive,
+#    match_pick_locked(), and remove_unblock(). A bound for those paths still
+#    needs a limit on the queue length.
+file	line	function	kind	entry	lock	index	note
+kernel/ipc/message-core.c	441	channel_send_add_locked	body	both	chp->lock	helper	insert into the three trees and stamp ++ni_seq when the type is TYPE_NOTIFICATION
+kernel/ipc/message-core.c	451	channel_send_add_locked	other-list	both	chp->lock	none	loan lists of the channel, keyed on priority only
+kernel/ipc/message-core.c	460	channel_send_rem_locked	other-list	both	chp->lock	none	loan lists of the channel
+kernel/ipc/message-core.c	466	channel_send_rem_locked	body	both	chp->lock	helper	erase from the three trees before the entry leaves the queue
+kernel/ipc/notification.c	57	notification_add	scan	both	chp->lock	own	lines 64-82: REPLACE and UNIQUE scan of one priority; becomes one lookup each
+kernel/ipc/notification.c	74	notification_add	rekey	notification	chp->lock	own	REPLACE writes value (74) and gen (75) in place; re-key in the reserved and UNIQUE trees
+kernel/ipc/notification.c	88	notification_add	rekey	notification	chp->lock	none	count coalescing of an ordinary send; count is no key
+kernel/ipc/notification.c	130	notification_add	add	notification	chp->lock	helper	new entry; a VNOTIFICATION when origin is set, which is not indexed
+kernel/ipc/notification.c	157	notification_add_reserved	scan	both	chp->lock	own	lines 162-175: whole-queue scan of a realtime source; becomes the first match in the reserved tree
+kernel/ipc/notification.c	166	notification_add_reserved	rem	notification	chp->lock	helper	priority change of a source, first half
+kernel/ipc/notification.c	168	notification_add_reserved	add	notification	chp->lock	helper	second half; a fresh ni_seq puts it last in its level, as pril_add does
+kernel/ipc/notification.c	172	notification_add_reserved	rekey	notification	chp->lock	none	count coalescing of a source; count is no key
+kernel/ipc/notification.c	191	notification_add_reserved	add	notification	chp->lock	helper	new entry from the reserve; the storage may be a reused one, so the nodes are initialized here
+kernel/ipc/notification.c	403	notification_free	rem	notification	chp->lock	helper	the one place that frees; line 404 frees after the unlink. Callers: query.c 507, channel.c 493 and 648, message-core.c 777, notification.c 411
+kernel/ipc/fastmsg.c	482	receive_candidate	scan	both	chp->lock	none	skips claimed senders, and all threads for a notification-only receive
+kernel/ipc/fastmsg.c	654	match_pick_locked	scan	both	chp->lock	none	empty test
+kernel/ipc/fastmsg.c	675	match_pick_locked	scan	both	chp->lock	none	walks the queue once per receiver class
+kernel/ipc/fastmsg.c	775	match_commit_locked	rem	thread	chp->lock	helper	a matched sender goes to the reply queue
+kernel/ipc/fastmsg.c	2366	sendv_body	add	thread	chp->lock	helper	a remote send is queued
+kernel/ipc/fastmsg.c	2416	sendv_body	add	thread	chp->lock	helper	a local send is queued
+kernel/ipc/fastmsg.c	2651	ksys_msg_sendnotification	scan	both	chp->lock	none	empty test before a direct hand-over
+kernel/ipc/fastmsg.c	3068	ksys_msg_receivev	rem	thread	chp->lock	helper	a received sender goes to the reply queue
+kernel/ipc/message-core.c	502	remote_ipc_end	rem	thread	chp->lock	helper	a virtual thread's send ends
+kernel/ipc/message-core.c	772	remove_unblock	scan	both	chp->lock	none	whole-queue walk that frees unblock notifications through notification_free
+kernel/ipc/message-core.c	1116	remote_ipc_msg	add	thread	chp->lock	helper	a send for another node is queued
+kernel/ipc/channel.c	484	_channel_destroy	scan	both	chp->lock	none	destruction drains the head; notifications leave through notification_free (493)
+kernel/ipc/channel.c	644	ksys_channel_destroy	scan	both	chp->lock	none	as line 484, for the kernel call (648); after both drains the trees have to be empty
+kernel/ext/exit.c	184	exit_destroy_threads	rem	thread	chp->lock	helper	a dying thread's send is unlinked
+kernel/ext/query.c	495	kext_proc_syschan_detach	scan	both	chp->lock	none	takes the queued signals off, through notification_free (507)
+kernel/sched/dispatch.c	632	store_dispatch_priority	rem	thread	chp->lock	helper	priority change of a sender being published
+kernel/sched/dispatch.c	635	store_dispatch_priority	add	thread	chp->lock	helper	second half
+kernel/sched/dispatch.c	1926	force_ready_body	rem	thread	schp->lock	helper	force_ready of a queued sender
+kernel/sched/dispatch.c	3510	adjust_priority_default	rem	thread	schp->lock	helper	priority change of a queued sender
+kernel/sched/dispatch.c	3512	adjust_priority_default	add	thread	schp->lock	helper	second half
+kernel/include/thread-prio.h	375	channel_pending_loan_locked	scan	both	chp->lock	none	reads the head
+kernel/debug/inject.c	2230	inject_block_release_sender	scan	both	chp->lock	none	fault injection only; looks for one thread
+kernel/sync/wait.c	214	sync_pi_loan_set_locked	other-list	turnstile	-	none	mutexes a thread owns
+kernel/sync/wait.c	217	sync_pi_loan_set_locked	other-list	turnstile	-	none	mutexes a thread owns
+kernel/sync/wait.c	739	sync_turnstile_set_owner_thread_locked	other-list	turnstile	-	none	mutexes a thread owns
+kernel/sync/wait.c	742	sync_turnstile_set_owner_thread_locked	other-list	turnstile	-	none	mutexes a thread owns
