@@ -802,8 +802,10 @@ long or unbounded loop in the scheduling-critical subsystems (kernel/ipc, sync,
 xfer, thread, ext, sched, time) really is one of the three benign shapes, so
 scripts/preempt-inventory.sh audits that no unclassified loop slips in.
 It skips the trivially bounded counting loops (an integer-induction for, a
-NULL-terminated list walk, a while with its own decrement) and requires every
-other candidate loop to be listed in scripts/preempt-inventory.txt as one of:
+NULL-terminated chain walk, a while with its own decrement) and requires every
+other candidate loop, the priority-list and ready-queue walks that step by
+pril_next or link3_to_thread among them, to be listed in
+scripts/preempt-inventory.txt as one of:
 bounded (a real finite runtime bound, such as an iov part countdown, a
 priority-ordered chain of fixed depth, or a cross-hart handshake bounded by the
 peer clearing its wait state), checkpointed (a KSYS_PREEMPT / KEXT_PREEMPT
@@ -815,7 +817,8 @@ matched as a multiset, so it survives reindentation and line moves; editing a
 loop or adding a new one makes it show up as unclassified until it is
 reviewed and recorded. The gate is pure static text analysis, so it runs in the
 default make check next to check-lock-rank. Check: make check-preempt-inventory.
-The current tree classifies 141 loops (73 bounded, 9 checkpointed, 59 irqoff).
+The current tree classifies 350 loops (175 bounded, 15 checkpointed, 44
+irqoff, 93 peer_dependent, 19 input_dependent, 4 terminal).
 
 ### Stop-request lock hold
 

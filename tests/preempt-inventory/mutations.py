@@ -115,6 +115,26 @@ def main():
         expect_failure(work, "unclassified long loop", "for loop whose condition only has ->")
         source.unlink()
 
+        # 1b3. A queue walk is as long as its queue, which user requests can grow,
+        # so it is not the bounded chain walk the scanner skips: by pril_next() or
+        # link3_to_thread() in the step, or by a cursor the body saves with one.
+        source = work / "kernel/ipc/q83-mutation.c"
+        for header, body, what in (
+            ("for (p = pril_first(q); p; p = pril_next(p))", ";", "pril_next walk"),
+            ("for (t = head; t; t = link3_to_thread(t->link3_link.next))", ";",
+             "link3_to_thread walk"),
+            ("for (p = pril_first(q); p; p = next)", "{\n        next = pril_next(p);\n    }",
+             "pril_next walk through a saved cursor"),
+        ):
+            source.write_text("void q83_walk(void)\n{\n    %s\n    %s\n}\n" % (header, body))
+            expect_failure(work, "unclassified long loop", what)
+        source.write_text("void q83_chain(struct s *p)\n{\n    for (; p; p = p->next)\n"
+                          "        ;\n}\n")
+        result = run(work)
+        if result.returncode != 0:
+            raise SystemExit("a plain chain walk was reported as a long loop:\n" + result.stdout)
+        source.unlink()
+
         # 1c. A new kernel directory with source files must not escape the scan scope.
         newdir = work / "kernel/q83newdir"
         newdir.mkdir()
