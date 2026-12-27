@@ -255,6 +255,19 @@
         ]
       }
     },
+    "kernel/trace_clock": {
+      "category": "timer",
+      "fields": [
+        "rate",
+        "unit"
+      ],
+      "variants": {
+        "trace_clock:": [
+          "rate",
+          "unit"
+        ]
+      }
+    },
     "kernel/user fault": {
       "category": "fault",
       "fields": [
