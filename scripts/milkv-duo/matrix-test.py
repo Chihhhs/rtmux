@@ -1,0 +1,261 @@
+#!/usr/bin/env python3
+# RTMux is freely redistributable under the Apache License. See the file
+# "LICENSE" for information on usage and redistribution of this file.
+#
+# SPDX-License-Identifier: Apache-2.0
+"""Test matrix.sh, summarize.py and decode-samples.py with a fake run.sh.
+
+The fake one writes the log that a board would, with made-up numbers. This file
+is that program too: matrix.sh finds it through RUN_SH.
+"""
+
+import base64
+import binascii
+import csv
+import hashlib
+import os
+import random
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+N = 2000
+NONE = 0xFFFFFFFF
+
+
+def records(metric, variant, rows, unit="cycle", fault=""):
+    data = b"".join(struct.pack("<5I", *(x & NONE for x in r)) for r in rows)
+    out = [f"RECORDS begin metric={metric} variant={variant} count={len(rows)} "
+           f"warmup=1000 unit={unit}"]
+    blocks = 0
+    for i in range(0, len(data), 4096):
+        part = data[i:i + 4096]
+        out += ["R " + base64.b64encode(part[j:j + 57]).decode()
+                for j in range(0, len(part), 57)]
+        crc = binascii.crc32(part) ^ (fault == "crc")
+        out.append(f"C {blocks} {crc:08x}")
+        blocks += 1
+    return out + [f"RECORDS end metric={metric} blocks={blocks}"]
+
+
+def fake_run():
+    a, args = {}, []
+    for k, v in zip(sys.argv[1::2], sys.argv[2::2]):
+        if k == "--fixture-arg":
+            args.append(v)
+        else:
+            a[k] = v
+    mode, config, out = a["--mode"], a["--config"], a["--out"]
+    fault, _, where = os.environ.get("FAULT", "").partition("@")
+    if where and where not in out:
+        fault = ""
+    rnd = random.Random(out[out.rindex("raw"):])
+    with open(os.environ["FAKE_ORDER"], "a") as f:
+        print(out, a.get("--bootarg", ""), *args, file=f)
+    if config.replace("+i", "") not in ("TX", "TX100", "R0"):
+        return 2
+    system = "ThreadX" if config.startswith("TX") else "RTMux"
+    shown = "R0" if fault == "image" else config
+    log = [f"image: config={shown} build=0123456789ab", f"{system} {mode}: BEGIN"]
+    n = next((int(x[10:]) for x in args if x.startswith("--samples=")), N)
+    if mode.startswith("tm-"):
+        for i in range(9 if fault == "short" else 10):
+            if "--outer-acq" in args:
+                log.append("OUTERACQ total=300000")
+            log += ["EVENT24 metric=M1 total=0",
+                    f"interval: time_ticks={750000000 + (fault == 'long') * 60000}",
+                    f"Time Period Total:  {100000 + rnd.randrange(100)}", ""]
+    elif mode in ("m2-gpio", "chan-load"):
+        depth = any(x.startswith("--depth") for x in args)
+        rows = []
+        for i in range(n):
+            t1 = 100 + rnd.randrange(50)
+            rows.append([i, t1 if "+i" in config or system == "ThreadX" else NONE,
+                         t1 + 300, NONE, NONE if depth else t1 + 900])
+        if fault == "gap":
+            rows[7][0] = 8
+        if fault == "repeat":
+            rows[7][0] = 6
+        if fault == "backward":
+            rows[7][4] = -5 & NONE
+        if fault == "order":
+            rows[7][2] = 1
+        log.append(f"EVENT24 metric=M2 total={n * 40} edges={n + 1000}")
+        if "+i" in config:
+            log += ["IRQOFF class=3 n=10 max=700 p99=512",
+                    "IRQOFF class=9 n=10 max=900 p99=1024"]
+        log += records("M2", "x", rows, fault=fault)
+    elif mode in ("m3-wake", "wake-rows"):
+        log += records("M3", "-", [[i, NONE, NONE, NONE, rnd.randrange(60) - 2]
+                                   for i in range(n)], "time")
+    elif mode in ("m7-spin", "tickless-active"):
+        k = 0 if fault == "quiet" else 60000
+        log += [f"{mode}: ticks=1500000000 interrupts={k} stamped=1 records={k}"]
+        if "+i" in config or system == "ThreadX":
+            log += records("M7", "-", [[i, 900 + i % 7, 0, NONE, i] for i in range(k)])
+    else:
+        return 2
+    log.append(f"{system} {mode}: {'FAIL' if fault == 'fail' else 'PASS'}")
+    os.makedirs(out)
+    with open(os.path.join(out, "boot-1.log"), "w") as f:
+        f.write("\r\n".join(log) + "\r\n")
+    ok = fault != "fail"
+    with open(os.path.join(out, "boots.tsv"), "w") as f:
+        f.write(f"boot\tmode\tresult\treason\n1\t{mode}\t{'pass' if ok else 'fail'}\t\n")
+    return 0 if ok else 1
+
+
+tmp = tempfile.mkdtemp()
+failed = 0
+
+
+def ck(name, ok, detail=""):
+    global failed
+    print(("ok   " if ok else "FAIL ") + name)
+    if not ok:
+        failed = 1
+        print(str(detail)[-1500:])
+
+
+def matrix(name, *extra, configs="R0,TX,TX100", loads="L0,L1,L2", metrics="M1,M2,M3,M7",
+           boots=3, seed=1, fault="", resume=False):
+    d = os.path.join(tmp, name)
+    if not resume:
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(d)
+    env = dict(os.environ, RUN_SH=os.path.abspath(__file__), FAULT=fault,
+               EVIDENCE=f"{d}/ev", FAKE_ORDER=f"{d}/order")
+    cmd = [f"{HERE}/matrix.sh", "--configs", configs, "--loads", loads, "--metrics",
+           metrics, "--boots", str(boots), "--seed", str(seed), "--out", f"{d}/raw",
+           "--table", f"{tmp}/metrics.tsv", *extra]
+    r = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+    return r.returncode, r.stdout + r.stderr, d
+
+
+def rows(path):
+    with open(path, newline="") as f:
+        return list(csv.DictReader(f, delimiter="\t"))
+
+
+def main():
+    with open(f"{HERE}/metrics.tsv") as f, open(f"{tmp}/metrics.tsv", "w") as g:
+        g.write(re.sub(r"\t100000\t|\t1000000\t", f"\t{N}\t", f.read()))
+
+    rc, out, d = matrix("all")
+    ck("a full matrix runs and is summarized", rc == 0, out)
+    if rc:
+        return
+    res, plan = rows(f"{d}/ev/baseline.tsv"), rows(f"{d}/raw/plan.tsv")
+    key = ("config", "load", "metric", "variant", "test", "build")
+    ck("one row per key of the plan, in its order",
+       [[r[k] for k in key] for r in res] == [[r[k] for k in key] for r in plan])
+    ck("a result or a reason for every key",
+       all((r["status"] == "ok" and r["p50"] != "-") if p["applicable"] == "yes" else
+           (r["status"] == "excluded" and len(r["reason"]) > 5) for r, p in zip(res, plan)))
+    text = "".join(open(f"{d}/ev/{f}").read() for f in ("baseline.tsv", "matrix.tsv", "baseline.md"))
+    ck("no NaN and no infinity", not re.search(r"\b(nan|inf)\b", text, re.I))
+
+    def get(*want):
+        got = [r for r in res if [r[k] for k in key] == list(want)]
+        return got[0] if len(got) == 1 else {}
+    xs = sorted(int(x) for b in (1, 2, 3) for x in re.findall(
+        r"Total:  (\d+)", open(f"{d}/raw/R0/L0/tm-basic/b{b}/boot-1.log").read()))
+    m1 = get("R0", "L0", "M1", "count", "basic", "plain")
+    ck("M1 is the median of 30 intervals, with the range",
+       m1.get("n") == "30" and float(m1["p50"]) == (xs[14] + xs[15]) / 2 and
+       [int(m1["min"]), int(m1["max"])] == [xs[0], xs[-1]], m1)
+    m3 = get("R0", "L0", "M3", "wake", "late", "plain")
+    ck("M3 keeps negative lateness", m3.get("min") == "-2" and m3["n"] == str(3 * N), m3)
+    ck("L2 has t2 and no t3",
+       get("R0", "L2", "M2", "chan", "t2", "+i").get("status") == "ok" and
+       get("R0", "L2", "M2", "chan", "t3", "-").get("status") == "excluded")
+    ck("a key with build +i ran on the +i image",
+       all(("+i" in p["run"].split("/")[0]) == (p["build"] == "+i")
+           for p in plan if p["applicable"] == "yes"))
+    for line in open(f"{d}/ev/SHA256SUMS"):
+        want, name = line.split()
+        if hashlib.sha256(open(f"{d}/ev/{name}", "rb").read()).hexdigest() != want:
+            ck(f"SHA256SUMS: {name}", False)
+    before = open(f"{d}/order").read()
+    rc, out, _ = matrix("all", resume=True)
+    ck("a finished matrix is not run again", rc == 0 and open(f"{d}/order").read() == before, out)
+    rc, out, _ = matrix("all", resume=True, metrics="M1")
+    ck("another plan in the same directory: exit 2", rc == 2 and "another plan" in out, out)
+
+    small = {"configs": "R0", "loads": "L0", "metrics": "M2"}
+    o = [open(matrix(f"s{i}", configs="TX", metrics="M1", loads="L0", seed=s)[2] + "/order").read()
+         .replace(f"/s{i}/", "/") for i, s in ((1, 5), (2, 5), (3, 6))]
+    ck("the seed fixes the order", o[0] == o[1] and o[0] != o[2] and
+       sorted(o[0].split("\n")) == sorted(o[2].split("\n")))
+
+    rc, out, d = matrix("bounded", "--profile", "bounded", metrics="M2,M3,M6")
+    ck("bounded: runs", rc == 0, out)
+    if rc == 0:
+        runs = open(f"{d}/order").read().strip().split("\n")
+        ck("bounded: only +i, prefetch off",
+           all("R0+i/" in r and " rtmux.noprefetch=1 " in r for r in runs), runs[:3])
+        off = rows(f"{d}/ev/irqoff.tsv")
+        ck("bounded: bounded.tsv, and irqoff.tsv has every class",
+           os.path.exists(f"{d}/ev/bounded.tsv") and {r["class"] for r in off} == {"3", "9"} and
+           not os.path.exists(f"{d}/ev/matrix.tsv"))
+        ev = [r for r in rows(f"{d}/ev/bounded.tsv") if r["variant"] == "event24" and r["test"] == "ist"]
+        ck("event 0x24 is per edge", all(abs(float(r["p50"]) - N * 40 / (N + 1000)) < 1e-3 for r in ev), ev)
+
+    rc, out, d = matrix("quiet", configs="TX", loads="L0", metrics="M7", fault="quiet")
+    ck("M7 without interrupts: count 0 with an absolute deviation, cycles NA",
+       rc == 0 and [(r["test"], r["p50"], r["mad_p50_kind"]) for r in rows(f"{d}/ev/baseline.tsv")
+                    if r["status"] == "ok"] == [("count", "0", "abs"), ("cycles", "NA", "-")], out)
+
+    for fault, args, want, say in (
+            ("gap", small, 1, "sequence number"),
+            ("repeat", small, 1, "sequence number"),
+            ("backward", small, 1, "backward"),
+            ("order", small, 1, "out of order"),
+            ("crc", small, 1, "bad CRC"),
+            ("short", dict(small, metrics="M1"), 1, "wanted 10"),
+            ("long", dict(small, metrics="M1"), 1, "time ticks"),
+            ("image@+i", small, 1, "planned for R0+i"),
+            ("fail", small, 1, "no summary")):
+        rc, out, d = matrix("bad", fault=fault, **args)
+        ck(f"{fault}: exit {want}, no report",
+           rc == want and say in out and not os.path.exists(f"{d}/ev/baseline.tsv"), out)
+        if fault == "fail":
+            rc, out, _ = matrix("bad", resume=True, **args)
+            ck("a boot that failed is not overwritten: exit 2", rc == 2 and "move it away" in out, out)
+        if fault == "gap":
+            log = f"{d}/raw/R0/L0/chan-load-ist/b1/boot-1.log"
+            r = subprocess.run([sys.executable, f"{HERE}/decode-samples.py", log],
+                               capture_output=True, text=True, check=False)
+            ck("decode-samples: a gap: exit 2", r.returncode == 2 and "sequence" in r.stderr)
+
+    # One log lacks: missing input, not a rejected run.
+    rc, out, d = matrix("hole", **small)
+    os.remove(f"{d}/raw/R0/L0/chan-load-ist/b2/boot-1.log")
+    r = subprocess.run([sys.executable, f"{HERE}/summarize.py", "--input", f"{d}/raw",
+                        "--output", f"{d}/ev2", "--report", "x"], capture_output=True, text=True,
+                       check=False)
+    ck("a missing log: exit 2", r.returncode == 2 and not os.path.exists(f"{d}/ev2"), r.stderr)
+
+    ck("a load without a row: exit 2", matrix("x1", loads="L9")[0] == 2)
+    ck("--trace before task L: exit 2", matrix("x2", "--trace")[0] == 2)
+    with open(f"{tmp}/metrics.tsv") as f:
+        text = f.read()
+    line = next(x for x in text.split("\n") if x.startswith("TX\tL0,L1\tM3"))
+    with open(f"{tmp}/metrics.tsv", "a") as f:
+        f.write(line + "\n")
+    rc, out, _ = matrix("x3", configs="TX", loads="L0", metrics="M3")
+    ck("a key twice in metrics.tsv: exit 2", rc == 2 and "twice" in out, out)
+
+
+if __name__ == "__main__":
+    if "FAKE_ORDER" in os.environ and "--mode" in sys.argv:
+        sys.exit(fake_run())
+    try:
+        main()
+    finally:
+        shutil.rmtree(tmp)
+    sys.exit(failed)

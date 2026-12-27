@@ -80,7 +80,7 @@ esac
 # The pins of task C: run in U-Boot (pin mux) and by the fixture.
 wiring=
 case $mode in
-gpio-loopback | rt-board | tm-interrupt-preemption | tm-all)
+gpio-loopback | rt-board | chan-load | m2-gpio | m6-pmu | tm-interrupt-preemption | tm-all)
     wiring=$EVIDENCE/wiring.tsv
     [ -f "$wiring" ] || die "$mode needs $wiring (task C)" ;;
 esac
