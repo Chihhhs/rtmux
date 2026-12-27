@@ -23,8 +23,12 @@
 #include <string.h>
 #include <time.h>
 #include <sys/rtmux-core.h>
+#include <sys/syspage.h>
 
 #include "chrome-trace.h"
+#include "rt-record.h"
+
+extern struct syspage_entry *_syspage_ptr;
 
 #define DEFAULT_ITERATIONS 10000
 #define DEFAULT_PERIOD_NS 1000000L /* 1 ms */
@@ -80,6 +84,64 @@ static size_t p99_index(size_t samples)
     return ((samples - 1) * 99) / 100;
 }
 
+/* Metric M3, mode rows: release k is due at d0 + k * period on the time counter,
+ * and its record holds the signed lateness, in ticks of that counter, of the
+ * first rdtime after the wake. The kernel's clock starts at another point of the
+ * same counter, so the sleep is computed from the counter too.
+ */
+static int rows(unsigned samples, long period_ns, int priority, bool load)
+{
+    uint64_t rate = SYSPAGE_ENTRY(qtime)->cycles_per_sec;
+    uint64_t period = rate / 1000000 * (uint64_t) period_ns / 1000;
+    struct rt_record *rec = rec_alloc(samples);
+    pthread_t spinner;
+    uint64_t d0;
+    int rc = 0;
+
+    if (!rec || !period || raise_to_rt(priority) != 0 ||
+        (load && rec_load_start(&spinner)))
+        return EXIT_FAILURE;
+    d0 = rec_time();
+    for (unsigned k = 1; k <= samples + REC_WARMUP; k++) {
+        uint64_t due = d0 + k * period, now = rec_time();
+        int64_t late;
+
+        if (now >= due) {
+            printf("rt-latency: FAIL release %u was over before its sleep\n", k);
+            rc = EXIT_FAILURE;
+            break;
+        }
+        /* Rounded up: the wake must not come before the release. */
+        uint64_t ns = ((due - now) * 1000000000ULL + rate - 1) / rate;
+        struct timespec wait;
+
+        ns_to_ts(ns, &wait);
+        while (nanosleep(&wait, &wait) != 0 && errno == EINTR)
+            ;
+        late = (int64_t) (rec_time() - due);
+        if (late < 0 || late > INT32_MAX) {
+            printf("rt-latency: FAIL release %u is %lld ticks late\n", k,
+                   (long long) late);
+            rc = EXIT_FAILURE;
+            break;
+        }
+        if (k > REC_WARMUP) {
+            struct rt_record *r = &rec[k - REC_WARMUP - 1];
+
+            r->seq = k - REC_WARMUP - 1;
+            r->d3 = (uint32_t) (int32_t) late;
+        }
+    }
+    if (load)
+        rec_load_stop(spinner);
+    if (rc)
+        return rc;
+    printf("rt-latency: rows rate=%llu period_ticks=%llu\n",
+           (unsigned long long) rate, (unsigned long long) period);
+    return rec_print("M3", "-", "time", rec, samples, REC_WARMUP) ? EXIT_FAILURE
+                                                                  : 0;
+}
+
 int main(int argc, char **argv)
 {
     int iterations = DEFAULT_ITERATIONS;
@@ -102,9 +164,13 @@ int main(int argc, char **argv)
         priority = atoi(argv[3]);
     if (argc > 4 && !strcmp(argv[4], "json"))
         emit_json = true;
+    if (argc > 4 && !strcmp(argv[4], "rows") && iterations > 0 &&
+        period_ns > 0 && priority > 0)
+        return rows((unsigned) iterations, period_ns, priority,
+                    argc > 5 && !strcmp(argv[5], "load"));
     if (iterations <= 0 || period_ns <= 0 || priority <= 0) {
         fprintf(stderr,
-                "usage: rt-latency [iterations] [period-ns] [priority] [json]\n");
+                "usage: rt-latency [iterations] [period-ns] [priority] [json|rows [load]]\n");
         return EXIT_FAILURE;
     }
 

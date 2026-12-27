@@ -43,6 +43,7 @@
 #include <sys/syspage.h>
 
 #include "../outcome.h"
+#include "rt-record.h"
 
 extern struct syspage_entry *_syspage_ptr;
 
@@ -72,6 +73,7 @@ struct payload_class {
 
 static const struct payload_class classes[] = {
     {.name = "empty", .bytes = 0, .caps = 0},
+    {.name = "payload32", .bytes = 32, .caps = 0},
     {.name = "small", .bytes = 128, .caps = 0},
     {.name = "page", .bytes = MAX_PAYLOAD, .caps = 0},
     {.name = "cap1", .bytes = sizeof(struct _io_native_hdr), .caps = 1},
@@ -148,9 +150,12 @@ static size_t p99_index(size_t samples)
 /* Parent: a bare echo server. Receives on chid, replies the same bytes back,
  * and returns once the stop opcode arrives. No allocation on the reply path.
  */
+static unsigned corrupt_request; /* --corrupt=N: spoil the Nth reply, from 1 */
+
 static int run_server(int chid)
 {
     static char buf[MAX_PAYLOAD];
+    unsigned requests = 0;
 
     if (raise_to_rt(SERVER_PRIORITY) != 0)
         return -1;
@@ -176,6 +181,8 @@ static int run_server(int chid)
                 hdr->version == _IO_NATIVE_VERSION && hdr->nxfers > 0)
                 len = 1;
         }
+        if (corrupt_request && ++requests == corrupt_request && len > 1)
+            buf[len - 1] ^= 1;
         if (msg_reply(rcvid, 0, buf, (int) len) == -1) {
             fprintf(stderr, "ipc-roundtrip: server msg_reply: %s\n",
                     strerror(errno));
@@ -1951,6 +1958,40 @@ static int measure_class(int coid, const struct payload_class *cls, int iters,
     return 0;
 }
 
+/* Metric M4: one 32-byte request and its 32-byte reply, one outstanding, timed
+ * in cycles. Every request has its own number in bytes 4 to 7, and every reply
+ * is compared in full after the ending stamp.
+ */
+static int measure_payload32(int coid, unsigned samples)
+{
+    unsigned char req[32], rep[32];
+    struct rt_record *rec = rec_alloc(samples);
+
+    if (!rec || raise_to_rt(CLIENT_PRIORITY) != 0)
+        return -1;
+    memset(req, 0xA5, sizeof req);
+    req[0] = OP_ECHO;
+    for (unsigned i = 0; i < samples + REC_WARMUP; i++) {
+        uint64_t t0, t3;
+        long rc;
+
+        memcpy(req + 4, &i, sizeof i);
+        t0 = rec_cycle();
+        rc = msg_send(coid, req, sizeof req, rep, sizeof rep);
+        t3 = rec_cycle();
+        if (rc == -1 || memcmp(req, rep, sizeof req) != 0) {
+            printf("ipc-roundtrip: FAIL payload32 round trip %u: %s\n", i,
+                   rc == -1 ? strerror(errno) : "the reply differs");
+            return -1;
+        }
+        if (i >= REC_WARMUP) {
+            rec[i - REC_WARMUP].seq = i - REC_WARMUP;
+            rec[i - REC_WARMUP].d3 = rec_span(t3 - t0);
+        }
+    }
+    return rec_print("M4", "-", "cycle", rec, samples, REC_WARMUP);
+}
+
 static int measure_all(int coid, int iters, uint64_t cps, uint64_t cap)
 {
     uint64_t *samples;
@@ -1977,7 +2018,7 @@ static int measure_all(int coid, int iters, uint64_t cps, uint64_t cap)
     return 0;
 }
 
-static int run_client(int ppid, int chid, int iters)
+static int run_client(int ppid, int chid, int iters, int payload32)
 {
     char term[1], term_reply[1];
     struct _server_info info;
@@ -1995,7 +2036,9 @@ static int run_client(int ppid, int chid, int iters)
         return -1;
     }
 
-    rc = measure_all(coid, iters, cycles_per_sec(), info.endpoint_cap);
+    rc = payload32 ? measure_payload32(coid, (unsigned) iters)
+                   : measure_all(coid, iters, cycles_per_sec(),
+                                 info.endpoint_cap);
 
     /* Always release the echo server with a terminal opcode carrying the
      * outcome, so the parent returns the child's result instead of blocking in
@@ -2017,7 +2060,10 @@ int main(int argc, char **argv)
     int chid, ppid;
     pid_t child;
     char pid_arg[16], chid_arg[16], iters_arg[16];
-    char *child_argv[6];
+    char *child_argv[7];
+    unsigned samples = 0;
+    int load = 0, rc;
+    pthread_t spinner;
 
     if (argc >= 5 && !strcmp(argv[1], "--client")) {
         ppid = atoi(argv[2]);
@@ -2027,7 +2073,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "ipc-roundtrip: bad client args\n");
             return EXIT_FAILURE;
         }
-        return run_client(ppid, chid, iters) == 0 ? EXIT_SUCCESS
+        return run_client(ppid, chid, iters, argc > 5) == 0 ? EXIT_SUCCESS
                                                   : EXIT_FAILURE;
     }
 
@@ -2060,8 +2106,21 @@ int main(int argc, char **argv)
                    : EXIT_FAILURE;
     }
 
-    if (argc > 1)
+    /* Mode ipc-payload32: metric M4 alone. */
+    if (argc > 1 && !strncmp(argv[1], "--samples=", 10)) {
+        for (int i = 1; i < argc; i++) {
+            if (!strcmp(argv[i], "--load"))
+                load = 1;
+            else if (!rec_option(argv[i], "--samples=", &samples) &&
+                     !rec_option(argv[i], "--corrupt=", &corrupt_request)) {
+                printf("ipc-roundtrip: unknown argument %s\n", argv[i]);
+                return EXIT_FAILURE;
+            }
+        }
+        iters = (int) samples;
+    } else if (argc > 1) {
         iters = atoi(argv[1]);
+    }
     if (iters <= 0) {
         fprintf(stderr, "usage: ipc-roundtrip [iterations]\n");
         return EXIT_FAILURE;
@@ -2072,9 +2131,10 @@ int main(int argc, char **argv)
         fprintf(stderr, "ipc-roundtrip: channel_create: %s\n", strerror(errno));
         return EXIT_FAILURE;
     }
-    if (check_readiov_straddle(chid) != 0 || check_readiov_large(chid) != 0 ||
+    if (!samples &&
+        (check_readiov_straddle(chid) != 0 || check_readiov_large(chid) != 0 ||
         check_iov_steps(chid) != 0 || check_iov_bytes(chid) != 0 ||
-        check_iov_paths(chid) != 0)
+        check_iov_paths(chid) != 0))
         return EXIT_FAILURE;
 
     snprintf(pid_arg, sizeof pid_arg, "%d", getpid());
@@ -2085,8 +2145,11 @@ int main(int argc, char **argv)
     child_argv[2] = pid_arg;
     child_argv[3] = chid_arg;
     child_argv[4] = iters_arg;
-    child_argv[5] = NULL;
+    child_argv[5] = samples ? (char *) "payload32" : NULL;
+    child_argv[6] = NULL;
 
+    if (load && rec_load_start(&spinner))
+        return EXIT_FAILURE;
     if (posix_spawn(&child, SELF_PATH, NULL, NULL, child_argv, NULL) != EOK) {
         fprintf(stderr, "ipc-roundtrip: posix_spawn: %s\n", strerror(errno));
         return EXIT_FAILURE;
@@ -2100,5 +2163,8 @@ int main(int argc, char **argv)
      * no signal the stop handshake has not already given.
      */
     (void) child;
-    return run_server(chid) == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    rc = run_server(chid);
+    if (load)
+        rec_load_stop(spinner);
+    return rc == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }

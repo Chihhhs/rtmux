@@ -13,6 +13,12 @@ boot-reserve
 cache-probe    # waived: needs the Milk-V Duo 256M
 counter-calib    # waived: needs the Milk-V Duo 256M
 gpio-loopback    # waived: needs the Milk-V Duo 256M
+chan-load    # waived: needs the Milk-V Duo 256M
+ipc-payload32    # waived: needs the Milk-V Duo 256M
+lock-probe    # waived: needs the Milk-V Duo 256M
+sem-pair    # waived: needs the Milk-V Duo 256M
+tickless-active    # waived: needs the Milk-V Duo 256M
+wake-rows    # waived: needs the Milk-V Duo 256M
 rt-board    # waived: needs the Milk-V Duo 256M
 crash-inject    # waived: needs a gdb stub and a deliberately crashed guest (--gdb-on-timeout); run on demand, like hang-inject
 crash-inject-shutdown    # waived: as crash-inject, for a guest that crashes and powers off

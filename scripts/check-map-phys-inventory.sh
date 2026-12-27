@@ -38,6 +38,7 @@ bad=$(
     grep -Ev '^tests/userland/pte-partial\.c:' |
     grep -Ev '^tests/userland/rt-abuse\.c:' |
     grep -Ev '^tests/userland/rt-latency/(gpio-loopback|irq-latency|irq-notify|lkl-contain-test|lkl-iommu-probe|preempt-latency|tracelogger)\.c:' |
+    grep -Ev '^tests/userland/rt-latency/irq-source\.h:' |
     grep -Ev '^userland/dev-nvme/main\.c:' |
     grep -Ev '^userland/dev-serial-(8250|sifive)/main\.c:' || true
 )

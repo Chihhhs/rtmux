@@ -873,14 +873,24 @@ fi
 # Milk-V Duo 256M measurement modes (scripts/milkv-duo/run.sh); $rtmux_fixture
 # holds the fixture's arguments.
 case "$rtmux_run" in
-counter-calib|cache-probe|gpio-loopback)
-    if test "$rtmux_run" = "gpio-loopback"; then
+counter-calib|cache-probe|gpio-loopback|sem-pair|lock-probe|chan-load|\
+tickless-active|ipc-payload32|wake-rows)
+    case "$rtmux_run" in
+    gpio-loopback|chan-load)
         /sbin/logger
         /sbin/virtio-mmio
         /sbin/virtio-mmio --register-boot
+        ;;
+    esac
+    board_prog=$rtmux_run
+    if test "$rtmux_run" = "ipc-payload32"; then
+        board_prog=ipc-roundtrip
+    fi
+    if test "$rtmux_run" = "wake-rows"; then
+        board_prog=rt-latency
     fi
     echo "RTMux $rtmux_run: BEGIN"
-    if /bin/$rtmux_run $rtmux_fixture; then
+    if /bin/$board_prog $rtmux_fixture; then
         echo "RTMux $rtmux_run: PASS"
     else
         echo "RTMux $rtmux_run: FAIL"
@@ -938,7 +948,7 @@ tm-message|tm-synchronization|tm-memory|tm-port-test|tm-capacity)
     sleep 1
     exec /bin/sh -i
     ;;
-tm-*|cost-calib|lock-probe|tickless-active|tickless-deadlines|stimer-check|notify-depth)
+tm-*|cost-calib|tickless-deadlines|stimer-check|notify-depth)
     # Dispatched above once its fixture exists. Refused here, since an unknown
     # mode would boot to a login and hold the board until the timeout.
     echo "RTMux $rtmux_run: BEGIN"

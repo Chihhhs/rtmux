@@ -206,6 +206,12 @@ static const bootstrap_cap_grant_t bootstrap_cap_manifest[] = {
         .flags = BOOTSTRAP_GRANT_STEADY_STATE,
     },
     {
+        .server = "chan-load",
+        .exec_path = "/bin/chan-load",
+        .priv_caps = RTMUX_PRIV_CAP_IRQ,
+        .flags = BOOTSTRAP_GRANT_STEADY_STATE,
+    },
+    {
         .server = "tm-interrupt-preemption",
         .exec_path = "/bin/tm-interrupt-preemption",
         .priv_caps = RTMUX_PRIV_CAP_IRQ,
