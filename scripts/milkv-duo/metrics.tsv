@@ -13,6 +13,7 @@ R0,R1,R2,R3,R4,R5,R6,RA	L2	M2	chan	t3	-	-	-	no	a receiver of a channel with queu
 R0,R1,R2,R3,R4,R5,R6,RA	L2	M2	ist	-	-	-	-	no	L2 is defined for RTMux path chan only
 TX	L2	M2	-	-	-	-	-	no	L2 is defined for RTMux path chan only
 TX	L0,L1	M3	wake	late	m3-wake	1000000	plain	yes	-
+TXM	L0,L1	M3	wake	late	m3-wake	1000000	plain	yes	-
 R0,R1,R2,R3,R4,R5,R6,RA	L0,L1	M3	wake	late	wake-rows	1000000	plain,+i	yes	-
 TX	L0,L1	M4	ipc	round-trip	m4-ipc	1000000	plain	yes	-
 R0,R1,R2,R3,R4,R5,R6,RA	L0,L1	M4	ipc	round-trip	ipc-payload32	1000000	plain,+i	yes	-
@@ -47,7 +48,7 @@ TXM	L2	M2	-	-	-	-	-	no	L2 is defined for RTMux path chan only
 R0x	L0,L1,L2	M2	-	-	-	-	-	no	R0x is run for M1 and M5
 TX100	L0,L1,L2	M3	-	-	-	-	-	no	TX100 is run for M1 and M7
 TXnc	L0,L1,L2	M3	-	-	-	-	-	no	TXnc is run for M1
-TXM	L0,L1,L2	M3	-	-	-	-	-	no	the fixtures are not built as modules yet (task J)
+TXM	L2	M3	-	-	-	-	-	no	L2 is defined for RTMux path chan only
 R0x	L0,L1,L2	M3	-	-	-	-	-	no	R0x is run for M1 and M5
 TX100	L0,L1,L2	M4	-	-	-	-	-	no	TX100 is run for M1 and M7
 TXnc	L0,L1,L2	M4	-	-	-	-	-	no	TXnc is run for M1
