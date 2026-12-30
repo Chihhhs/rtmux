@@ -113,6 +113,14 @@ BOOTARGS=$bootargs FIXTURE_ARGS=$fixture python3 "$here/board-session.py" \
 info=${IMAGES_TSV%/*}/$config/build.txt
 val() { sed -n "s/^$1=//p" "$info" 2>/dev/null | head -n 1; }
 sum() { awk -F '\t' -v c="$1" -v f="$2" '$1 == c && $2 == f { print $5 }' "$IMAGES_TSV"; }
+# ThreadX has an image per mode, except that TXM holds Thread-Metric in one.
+case $config:$mode in
+TX*:tm-all) payload= ;;
+TX*:tm-*) payload=$(sum "$config" "$config/tm_${mode#tm-}.bin") ;;
+TX*) payload=$(sum "$config" "$config/$mode.bin") ;;
+*) payload= ;;
+esac
+[ -n "$payload" ] || payload=$(sum "$config" "$config/kernel.bin")
 mkdir -p "$EVIDENCE"
 manifest=$EVIDENCE/manifest.tsv
 [ -s "$manifest" ] ||
@@ -120,6 +128,6 @@ manifest=$EVIDENCE/manifest.tsv
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$out" "$config" "$mode" "$boots" "$seed" "$status" \
     "$(val rtmux)" "$(val threadx)" "$(val thread-metric)" "$(val compiler)" \
-    "$(sum - fip.bin)" "$(sum "$config" "$config/kernel.bin")" \
+    "$(sum - fip.bin)" "${payload:-NA}" \
     "$(sum "$config" "$config/initramfs.cpio")" "$(val config_sha256)" >>"$manifest"
 exit $status

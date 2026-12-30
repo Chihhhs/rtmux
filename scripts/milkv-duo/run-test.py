@@ -20,8 +20,9 @@ import time
 import tty
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SHA_K, SHA_I = "a" * 64, "b" * 64
-KSIZE, ISIZE = 1000, 2000
+SHA_K, SHA_I, SHA_T = "a" * 64, "b" * 64, "e" * 64
+KSIZE, ISIZE, TXSIZE = 1000, 2000, 100
+TX_BUILD = "0123456789ab-ba9876543210"
 
 
 class Board(threading.Thread):
@@ -84,7 +85,7 @@ class Board(threading.Thread):
             m = re.match(r"fatload mmc 0 \S+ (\S+)", cmd)
             if m:
                 size = {"kernel.bin": KSIZE, "initramfs.cpio": ISIZE}.get(
-                    m.group(1).split("/")[-1], 100
+                    m.group(1).split("/")[-1], TXSIZE
                 )
                 if self.fault == "short" and "initramfs" in cmd:
                     size -= 1
@@ -101,12 +102,23 @@ class Board(threading.Thread):
             elif cmd.startswith("setenv rtmux_args"):
                 tok = re.search(r'\$\{rtmux_args\} (.*)"', cmd).group(1)
                 env["rtmux_args"] += " " + tok
+            elif cmd.startswith("setenv bootargs tx.run="):
+                env["threadx"] = cmd.split("=", 1)[1]
+            elif cmd.startswith("booti") and "threadx" in env:
+                return self.threadx(env["threadx"])
             elif cmd.startswith("booti"):
                 return self.guest(env["rtmux_args"])
             n = re.search(r"echo RC(\d+)=", full)
             if n:
                 self.say(f"RC{n.group(1)}={rc}\n")
             self.say("soph# ")
+
+    def threadx(self, args):
+        """An older image of the same configuration and size differs in its id."""
+        mode = args.split(",")[0]
+        build = "c" * 12 if self.fault == "build" else TX_BUILD
+        self.say(f"Starting kernel ...\n\nimage: config=TX build={build}\n")
+        self.say(f"ThreadX {mode}: BEGIN\nThreadX {mode}: PASS\n")
 
     def guest(self, args):
         f = self.fault
@@ -131,13 +143,18 @@ class Board(threading.Thread):
         self.say(f"RTMux {mode}: {'FAIL' if f == 'fail' else 'PASS'}\n")
 
 
-def images(tmp):
+def images(tmp, build=True):
     path = os.path.join(tmp, "images.tsv")
+    rows = [
+        ("config", "file", "load", "size", "sha256", "build"),
+        ("-", "fip.bin", "-", "1", "d" * 64, "-"),
+        ("R0", "R0/kernel.bin", "0x80200000", str(KSIZE), SHA_K, "-"),
+        ("R0", "R0/initramfs.cpio", "0x88000000", str(ISIZE), SHA_I, "-"),
+        ("TX", "TX/tm_basic.bin", "0x80200000", str(TXSIZE), SHA_T, TX_BUILD),
+    ]
     with open(path, "w") as f:
-        f.write("config\tfile\tload\tsize\tsha256\n")
-        f.write(f"-\tfip.bin\t-\t1\t{'d' * 64}\n")
-        f.write(f"R0\tR0/kernel.bin\t0x80200000\t{KSIZE}\t{SHA_K}\n")
-        f.write(f"R0\tR0/initramfs.cpio\t0x88000000\t{ISIZE}\t{SHA_I}\n")
+        for r in rows:
+            print(*(r if build else r[:5]), sep="\t", file=f)
     return path
 
 
@@ -159,7 +176,8 @@ def case(name, want, reason="", fault=None, extra=(), boots=1, timeout=20):
         out = os.path.join(tmp, "out")
         env = dict(
             os.environ, SERIAL=board.serial, HUB="-l 1-1 -p 2", UHUBCTL=hub,
-            IMAGES_TSV=images(tmp), EVIDENCE=os.path.join(tmp, "ev"),
+            IMAGES_TSV=images(tmp, name != "old images.tsv"),
+            EVIDENCE=os.path.join(tmp, "ev"),
         )
         os.mkdir(os.path.join(tmp, "ev"))
         if name != "no wiring":
@@ -175,7 +193,8 @@ def case(name, want, reason="", fault=None, extra=(), boots=1, timeout=20):
             errs.append(f"exit {r.returncode}, wanted {want}")
         if reason not in text:
             errs.append(f"no {reason!r} in the output")
-        ran = name not in ("bad argument", "unknown config", "unknown mode", "no wiring")
+        ran = name not in ("bad argument", "unknown config", "unknown mode", "no wiring",
+                           "old images.tsv")
         if ran:
             logs = [f"boot-{i}.log" for i in range(1, boots + 1)]
             if not all(os.path.getsize(os.path.join(out, x)) for x in logs):
@@ -184,6 +203,8 @@ def case(name, want, reason="", fault=None, extra=(), boots=1, timeout=20):
                 rows = f.read().splitlines()
             if len(rows) != 2 or len(set(x.count("\t") for x in rows)) != 1:
                 errs.append("the manifest has no well-formed row")
+            elif (SHA_T if "TX" in extra else SHA_K) not in rows[1].split("\t"):
+                errs.append("the manifest lacks the hash of the payload")
         if name == "pass" and not errs:
             again = subprocess.run(cmd, env=env, capture_output=True, text=True)
             if again.returncode != 2 or "already holds" not in again.stderr:
@@ -230,6 +251,9 @@ def dry_run_order():
     return ok
 
 
+TX = ("--config", "TX", "--mode", "tm-basic")
+
+
 def main():
     ok = [
         case("pass", 0, "pass", boots=3,
@@ -240,6 +264,9 @@ def main():
         case("crash", 2, "crash", fault="crash"),
         case("reboot", 2, "unexpected reboot", fault="reboot"),
         case("wrong image", 2, "wrong image", fault="build"),
+        case("ThreadX", 0, "pass", extra=TX),
+        case("ThreadX, wrong image", 2, "wrong image", fault="build", extra=TX),
+        case("old images.tsv", 2, "no build column", extra=TX),
         case("two begins", 2, "2 BEGIN", fault="twice"),
         case("counters closed", 2, "scounteren", fault="scounteren"),
         case("short load", 2, "images.tsv says", fault="short"),

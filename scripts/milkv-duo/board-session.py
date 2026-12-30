@@ -236,12 +236,13 @@ def boot(port, args, images, mode, bootargs, fixture, deadline):
     ident = re.search(r"^image: config=(\S+) build=(\S+)", body, re.M)
     if not ident:
         raise Incomplete("the payload did not print its image line")
-    want = image["sha256"] if threadx else kernel["sha256"]
-    # A ThreadX payload cannot carry its own hash; its build id is in the name.
-    if ident.group(1) != cfg or (not threadx and not want.startswith(ident.group(2))):
+    # A ThreadX payload cannot carry its own hash, so it prints the commits it
+    # was built from, which install-images.sh read from the same file.
+    want = image["build"] if threadx else kernel["sha256"][:12]
+    if ident.groups() != (cfg, want):
         raise Incomplete(
             f"wrong image: config={ident.group(1)} build={ident.group(2)}, "
-            f"wanted {cfg} {want[:12]}"
+            f"wanted {cfg} {want}"
         )
     if not threadx:
         if "--limit-ram=160M" not in body:
@@ -298,6 +299,10 @@ def main():
 
     with open(args.images, newline="") as f:
         images = {r["file"]: r for r in csv.DictReader(f, delimiter="\t")}
+    if any(not r.get("build") for r in images.values()):
+        print(f"run: {args.images} has no build column; run install-images.sh again",
+              file=sys.stderr)
+        return 2
     if args.mode == "tm-all":
         plan = [f"tm-{t}" for t in TM_TESTS for _ in range(args.boots)]
         random.Random(args.seed).shuffle(plan)

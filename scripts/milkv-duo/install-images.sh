@@ -6,6 +6,7 @@
 #
 # Copy the images of build.sh to the SD card, one directory per configuration,
 # and write images.tsv there and beside the images, where run.sh reads it.
+# The build column is what a ThreadX image prints at boot; run.sh compares the two.
 # mksd.sh must have prepared the card: fip.bin and uEnv.txt come from it.
 set -eu
 
@@ -26,12 +27,17 @@ done
 
 tsv=$(mktemp)
 trap 'rm -f "$tsv"' EXIT
-row() # <config> <file> <load address> <path>
+row() # <config> <file> <load address> <path> [build]
 {
-    printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(wc -c <"$4" | tr -d ' ')" \
-        "$(sha256sum "$4" | cut -d' ' -f1)" >>"$tsv"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(wc -c <"$4" | tr -d ' ')" \
+        "$(sha256sum "$4" | cut -d' ' -f1)" "${5:--}" >>"$tsv"
 }
-printf 'config\tfile\tload\tsize\tsha256\n' >"$tsv"
+build_of() # <config> <image>: from the line that board.c prints
+{
+    LC_ALL=C tr '\0' '\n' <"$2" | LC_ALL=C sed -n "s/^image: config=$1 build=\([!-~]*\)\$/\1/p"
+}
+printf 'config\tfile\tload\tsize\tsha256\tbuild\n' >"$tsv"
+dirty=
 row - fip.bin - "$mount/fip.bin"
 n=0
 for d in "$images"/*/; do
@@ -47,7 +53,14 @@ for d in "$images"/*/; do
         case $b in initramfs.cpio) load=0x88000000 ;; *) load=0x80200000 ;; esac
         cmp -s "$f" "$mount/$c/$b" || cp "$f" "$mount/$c/$b"
         cmp -s "$f" "$mount/$c/$b" || die "$mount/$c/$b differs after the copy"
-        row "$c" "$c/$b" "$load" "$f"
+        id=
+        case $c in
+        TX*)
+            id=$(build_of "$c" "$f")
+            [ "$(printf '%s\n' "$id" | grep -c .)" = 1 ] || die "$f does not name one build of $c"
+            case $id in *-dirty*) dirty="$dirty $c/$b" ;; esac ;;
+        esac
+        row "$c" "$c/$b" "$load" "$f" "$id"
         found=1
     done
     [ $found = 1 ] || die "$d holds no image"
@@ -57,4 +70,6 @@ done
 cp "$tsv" "$images/images.tsv"
 cp "$tsv" "$mount/images.tsv"
 sync
+# Two builds of different uncommitted sources have the same id.
+[ -z "$dirty" ] || echo "install-images: warning: not from a clean commit, do not measure:$dirty" >&2
 echo "install-images: $n configuration(s) on $mount"
