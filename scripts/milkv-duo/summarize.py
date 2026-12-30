@@ -48,7 +48,7 @@ OUT = KEY + ("status", "unit", "boots") + STATS + (
     "boots_p50", "mad_p50", "mad_p50_kind", "boots_p99", "mad_p99", "mad_p99_kind",
     "image", "elf_sha256", "reason")
 INTERVAL = 750_000_000  # 30 s of `time` at 25 MHz
-FIELD = {"t1": 1, "t2": 2, "t3": 4,                    # M2
+FIELD = {"t1": 1, "t2": 2, "t2b": 3, "t3": 4,          # M2
          "late": 4, "round-trip": 4,                   # M3, M4
          ("sem", "get"): 2, ("sem", "pair"): 4,        # M5
          ("lock", "empty"): 1, ("lock", "pair-bare"): 2, ("lock", "pair"): 4}
@@ -140,9 +140,9 @@ class Boot:
         return totals
 
     def ordered(self):
-        """Every M2 record has t1 <= t2 <= t3, among the stamps it has."""
+        """Every M2 record has t1 <= t2 <= t2b <= t3, among the stamps it has."""
         for r in self.sets[0][1]:
-            s = [x for x in (r[1], r[2], r[4]) if x != ds.NONE]
+            s = [x for x in r[1:] if x != ds.NONE]
             if s != sorted(s):
                 raise Rejected(f"{self.path}: the stamps of sample {r[0]} are out of order")
 
@@ -183,6 +183,9 @@ def values(k, b):
         return "cycle", b.column("M7", 1, None)
     if metric == "M2":
         b.ordered()
+        if test == "t2b-t2":  # TXM: from the resident's ISR to the module's thread
+            return "cycle", [x - y for x, y in zip(b.column(metric, FIELD["t2b"], count),
+                                                   b.column(metric, FIELD["t2"], count))]
     field = FIELD.get(test) or FIELD[variant, test]
     return "time tick" if metric == "M3" else "cycle", b.column(metric, field, count)
 
@@ -238,10 +241,20 @@ def sha256(path):
     return h.hexdigest()
 
 
-def elf_of(images, config, image):
-    """SHA-256 of the kernel ELF whose boot image has the hash in the log."""
+def elf_of(images, config, mode, image):
+    """SHA-256 of the ELF of the image that the log names."""
     d = os.path.join(images, config)
     try:
+        if config.startswith("TX"):
+            # One ELF per mode, and one for all of Thread-Metric on TXM. It holds
+            # the line that it prints.
+            name = f"fixtures/{mode}.elf"
+            if mode.startswith("tm-"):
+                name = "tm-all.elf" if config == "TXM" else f"tm_{mode[3:]}.elf"
+            with open(os.path.join(d, name), "rb") as f:
+                if f"\nimage: config={config} build={image}\n".encode() in f.read():
+                    return sha256(os.path.join(d, name))
+            return "NA"
         if sha256(os.path.join(d, "kernel.bin")).startswith(image):
             return sha256(os.path.join(d, "kernel.elf"))
     except OSError:
@@ -311,12 +324,15 @@ def main():
     for run, members in sorted(by_run.items()):
         first = keys[members[0]]
         nums = {i: [] for i in members}
-        images = set()
+        images, seen = set(), {}
         try:
             for n in range(1, int(first["boots"]) + 1):
                 path = os.path.join(a.input, run, f"b{n}", "boot-1.log")
                 b = Boot(path, first["mode"])
                 raw.append(path)
+                twin = seen.setdefault(sha256(path), path)
+                if twin != path:
+                    raise Rejected(f"{path}: the same log as {twin}")
                 images.add(b.image)
                 want = first["config"] + ("+i" if first["build"] == "+i" else "")
                 if a.check_matrix and b.config != want:
@@ -332,7 +348,7 @@ def main():
                 raise Rejected(f"{run}: the boots ran different images")
             image = images.pop()
             elf = elf_of(a.images, first["config"] + ("+i" if first["build"] == "+i" else ""),
-                         image)
+                         first["mode"], image)
             for i in members:
                 r = reduce_key(keys[i], nums[i][0][0], [xs for _, xs in nums[i]])
                 rows[i] = {**keys[i], **r, "image": image, "elf_sha256": elf}

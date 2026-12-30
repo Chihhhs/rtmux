@@ -53,14 +53,16 @@ def fake_run():
     fault, _, where = os.environ.get("FAULT", "").partition("@")
     if where and where not in out:
         fault = ""
-    rnd = random.Random(out[out.rindex("raw"):])
+    rnd = random.Random("" if fault == "twin" else out[out.rindex("raw"):])
     with open(os.environ["FAKE_ORDER"], "a") as f:
         print(out, a.get("--bootarg", ""), *args, file=f)
-    if config.replace("+i", "") not in ("TX", "TX100", "R0"):
+    if config.replace("+i", "") not in ("TX", "TX100", "TXM", "R0"):
         return 2
     system = "ThreadX" if config.startswith("TX") else "RTMux"
     shown = "R0" if fault == "image" else config
     log = [f"image: config={shown} build=0123456789ab", f"{system} {mode}: BEGIN"]
+    # No two boots of a board print the same: firmware and U-Boot show times.
+    log.insert(0, "boot" if fault == "twin" else f"boot {out}")
     n = next((int(x[10:]) for x in args if x.startswith("--samples=")), N)
     if mode.startswith("tm-"):
         for i in range(9 if fault == "short" else 10):
@@ -75,7 +77,8 @@ def fake_run():
         for i in range(n):
             t1 = 100 + rnd.randrange(50)
             rows.append([i, t1 if "+i" in config or system == "ThreadX" else NONE,
-                         t1 + 300, NONE, NONE if depth else t1 + 900])
+                         t1 + 300, t1 + 500 if config == "TXM" else NONE,
+                         NONE if depth else t1 + 900])
         if fault == "gap":
             rows[7][0] = 8
         if fault == "repeat":
@@ -84,6 +87,10 @@ def fake_run():
             rows[7][4] = -5 & NONE
         if fault == "order":
             rows[7][2] = 1
+        if fault == "module-order":
+            rows[7][3] = rows[7][2] - 1
+        if fault == "module-lost":
+            rows[7][3] = NONE
         log.append(f"EVENT24 metric=M2 total={n * 40} edges={n + 1000}")
         if "+i" in config:
             log += ["IRQOFF class=3 n=10 max=700 p99=512",
@@ -210,15 +217,51 @@ def main():
        rc == 0 and [(r["test"], r["p50"], r["mad_p50_kind"]) for r in rows(f"{d}/ev/baseline.tsv")
                     if r["status"] == "ok"] == [("count", "0", "abs"), ("cycles", "NA", "-")], out)
 
+    txm = {"configs": "TXM", "loads": "L0", "metrics": "M2"}
+    rc, out, d = matrix("txm", **txm)
+    got = {r["test"]: r for r in rows(f"{d}/ev/baseline.tsv")} if rc == 0 else {}
+    ck("TXM M2: the module's stamp, and its distance from the resident's",
+       list(got) == ["t1", "t2", "t2b", "t2b-t2", "t3"] and
+       {got["t2b-t2"][k] for k in ("min", "p50", "max")} == {"200"} and
+       int(got["t2"]["max"]) + 200 == int(got["t2b"]["max"]) and got["t3"]["n"] == str(3 * N), out)
+
+    # The ELF of a ThreadX figure is found by the build id that the log has.
+    rc, out, d = matrix("elf", configs="TX,TXM", loads="L0", metrics="M1,M2")
+    want = {}
+    for config, name, build in (("TX", "tm_basic", "0123456789ab"), ("TX", "tm_message", "old"),
+                                ("TX", "fixtures/m2-gpio", "0123456789ab"),
+                                ("TXM", "tm-all", "0123456789ab"),
+                                ("TXM", "fixtures/m2-gpio", "0123456789ab")):
+        path = f"{d}/images/{config}/{name}.elf"
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        data = f"{name}\0\nimage: config={config} build={build}\n\0".encode()
+        with open(path, "wb") as f:
+            f.write(data)
+        want[config, name] = hashlib.sha256(data).hexdigest() if build != "old" else "NA"
+    r = subprocess.run([sys.executable, f"{HERE}/summarize.py", "--input", f"{d}/raw", "--output",
+                        f"{d}/ev3", "--report", "x", "--images", f"{d}/images"],
+                       capture_output=True, text=True, check=False)
+    got = {(x["config"], x["metric"], x["test"]): x["elf_sha256"]
+           for x in rows(f"{d}/ev3/x.tsv")} if r.returncode == 0 else {}
+    ck("the ELF of a ThreadX figure, or NA for another build",
+       got.get(("TX", "M1", "basic")) == want["TX", "tm_basic"] and
+       got.get(("TX", "M1", "message")) == "NA" and
+       got.get(("TX", "M2", "t3")) == want["TX", "fixtures/m2-gpio"] and
+       got.get(("TXM", "M1", "message")) == want["TXM", "tm-all"] and
+       got.get(("TXM", "M2", "t2b")) == want["TXM", "fixtures/m2-gpio"], out + r.stderr + str(got))
+
     for fault, args, want, say in (
             ("gap", small, 1, "sequence number"),
             ("repeat", small, 1, "sequence number"),
             ("backward", small, 1, "backward"),
             ("order", small, 1, "out of order"),
+            ("module-order", txm, 1, "out of order"),
+            ("module-lost", txm, 1, "lacks the span"),
             ("crc", small, 1, "bad CRC"),
             ("short", dict(small, metrics="M1"), 1, "wanted 10"),
             ("long", dict(small, metrics="M1"), 1, "time ticks"),
             ("image@+i", small, 1, "planned for R0+i"),
+            ("twin", dict(small, metrics="M1"), 1, "the same log as"),
             ("fail", small, 1, "no summary")):
         rc, out, d = matrix("bad", fault=fault, **args)
         ck(f"{fault}: exit {want}, no report",
