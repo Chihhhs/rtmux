@@ -199,12 +199,12 @@ basis = "`trace` is a tool that is started by hand; neither the fixtures nor the
 [[assumption]]
 id = "A-NO-GROW"
 statement = "No object pool and no kernel heap block has to grow."
-basis = "The pools were filled before the measurement: one edge or request is outstanding, and the notification of an interrupt has a reserved entry. The warm-up samples would grow what is left. Not enforced."
+basis = "The notification of an interrupt comes from a reserve made at the attach (`kernel/irq/core.c:206`), which the free keeps (`kernel/object/core.c:271-272`), so this one is enforced. Other pools do shrink: after 100 allocations what exceeds the recent peak goes back to the heap (`:141-146`, `:284`). The load is the same in every sample, so the peak is, too, and the warm-up samples have grown the pools to it. Not enforced."
 
 [[assumption]]
 id = "A-NO-TEARDOWN"
 statement = "No thread, process, channel or connection begins or ends, and no thread is stopped, killed or cancelled."
-basis = "Both fixtures create everything before the first sample and end after the last. That nothing else in the image does so meanwhile was not shown."
+basis = "The fixtures create everything before the first sample and end after the last. The shell waits for the fixture (`userland/init:890`), and `virtio-mmio --register-boot` has ended before it starts (`:881`). A pool thread of roottask ends or is made only around a request (`lib/libc/dispatch/_thread-pool-thread.c:49-51`, `:116-124`), and there is none. Not shown: that roottask has finished the cleanup of the earlier processes when the first sample starts. Not enforced."
 
 [[assumption]]
 id = "A-NO-FAULT"
@@ -239,7 +239,7 @@ basis = "The fixtures pass no timeout and never call `timer_timeout` in the meas
 [[assumption]]
 id = "A-TIMED-WAIT"
 statement = "A wait that is cut short is a sleep that ends or a condition wait whose timeout fires. No message, reply, receive or join wait has a timeout, and no signal or unblock event ends a wait."
-basis = "roottask's heartbeat sleeps (`servers/roottask/sys/main.c:77-85`), its console reader sleeps (`path/devtext.c:339`) and its console watcher waits 50 ms at a time on a condition variable (`path/devtext.c:231`). That `logger` and `virtio-mmio` arm no other timeout was read, not proven."
+basis = "In the measured part only three waits of roottask are timed: the heartbeat sleeps (`servers/roottask/sys/main.c:77-85`), a blocked console reader sleeps (`path/devtext.c:339`) and the console watcher waits on a condition variable (`path/devtext.c:231`). Roottask has code that does put a timeout on a send and a reply: `sync()` (`sys/sync.c:34-40`) and a bounded file read (`sys/proc-read.c:21-27`). It runs for a request of a client, and no fixture makes one between its first and last sample. `logger` and `virtio-mmio` time no wait. Not enforced."
 
 [[assumption]]
 id = "A-NO-CONSOLE"
@@ -259,12 +259,57 @@ basis = "32 bytes of 0xA5 behind OP_ECHO (`ipc-roundtrip.c:1962-1977`): below `_
 [[assumption]]
 id = "A-NO-CHAIN"
 statement = "No thread that is lent a priority waits itself for a mutex or a reply, so a priority is passed on over one step."
-basis = "The server of M4 and the receiver of M2 wait in a receive, in which they are lent nothing. Not shown for the threads of roottask, which share priority-inheriting mutexes; not enforced."
+basis = "The server of M4 and the receiver of M2 wait in a receive, in which they are lent nothing. In the measured part only the console watcher takes a mutex of roottask, `text_mutex`, and nobody waits for it: the pool waits in its receive, the heartbeat makes one kernel call. Nothing takes a second mutex or sends under `text_mutex` (`servers/roottask/path/devtext.c:28-32`, `:164-198`, `:220-250`). `logger` and `virtio-mmio` have one thread and no such mutex. It is not true of roottask when clients send to it: a pool thread can then wait for a mutex while it is lent a priority. Not enforced."
 
 [[assumption]]
 id = "A-EXIT-PASSES"
-statement = "`kernel_exit` starts over at most `exit_passes` times before it resumes a thread."
-basis = "The code has no limit (`arch/riscv/exit.c:159`): every `continue` follows an event, and an interrupt can bring another one."
+statement = "`kernel_exit` starts over at most 2 * `timers_armed` + 12 times before it resumes a thread, and its calls run as often as the table of counts says."
+basis = "`params-proposed.md`, section `exit_passes`: each restart uses up something that cannot come back before a thread runs. It needs A-BUSY, A-NO-TEARDOWN, A-CLOCKPERIOD, A-NO-SPORADIC, A-SETTLE, A-SPECRET, A-NO-CPULIMIT, A-TIMER-WAITS and A-ONE-SHOT, and one measured interrupt. The code has no counter (`arch/riscv/exit.c:157`)."
+
+[[assumption]]
+id = "A-PRIL"
+statement = "No priority list holds more than `threads` + `send_queue` entries."
+basis = "An entry is a blocked thread, a queued notification or the loan of a turnstile, of which a blocked thread has one; each is in one list of a kind. A level has at least one entry (`kernel/core/misc.c:216-300`) and there are `2 * NUM_PRI` of them, which the code enforces."
+
+[[assumption]]
+id = "A-SETTLE"
+statement = "At most two servers are put on the list of deferred settles between two returns to a thread."
+basis = "The list is empty when a thread resumes (`arch/riscv/exit.c:342`, interrupts off). One kernel call can add its caller and the server that a client had before (`kernel/ipc/fastmsg.c:2802`, `:3020`, `:3146`, `kernel/ipc/message.c:110`), and a thread is listed once (`kernel/thread/prio-defer.c:59`). The message copier (`fastmsg.c:1534`) does not exist on one hart (`fastmsg.c:583`). `dispatch.c:1709` needs a reply wait that is cut short (A-TIMED-WAIT), `dispatch.c:673` a sporadic thread (A-NO-SPORADIC), so neither a timer nor an interrupt adds one."
+
+[[assumption]]
+id = "A-ONE-ATTACH"
+statement = "One handler or thread is attached to each interrupt level that is claimed."
+basis = "`chan-load` attaches once (`chan-load.c:72` or `:139`). `servers/roottask`, `servers/logger` and `servers/virtio-mmio` attach to nothing. The kernel allows `INTR_LEVEL_ATTACH_MAX`."
+
+[[assumption]]
+id = "A-FIXTURE-CHANNEL"
+statement = "On the measured paths a priority is lent only to the channel of the fixture, on which one thread receives."
+basis = "`chan_receiver` or, in L2, main (`chan-load.c:105`, `:237`); the server of `ipc-roundtrip` (`:165`). No timer queues a notification (A-TIMER-WAITS), so no other channel gets one. Not claimed for `irqoff` and `tick`."
+
+[[assumption]]
+id = "A-TIMER-WAITS"
+statement = "Every timer that fires ends a wait of its thread; none queues a notification or a signal."
+basis = "Two timers of roottask queue notifications, and no other server makes a timer. The one of `proc/exit.c:240` is started only when an exit has failed 10000 times (`:77`, `:299-301`). The one of `mem/vm-fd.c:1542` is started for a file with the sticky bit, which stays 300 s (`:401-403`, `:1023-1024`), and for a pass that could not send, reserve or free (`vm-fd-cleaner.c:64`, `:146-149`); no file of the image has the bit. That none of these failures occurs is not enforced."
+
+[[assumption]]
+id = "A-TIMER-SPACING"
+statement = "A timer that has fired is not due again within 10 ms."
+basis = "The heartbeat sleeps 5 s (`servers/roottask/sys/main.c:81`). The console watcher waits 10 or 50 ms from the time it looks (`path/devtext.c:223-231`). A blocked console read sleeps 10 ms, but less when its termios deadline is nearer (`path/devtext.c:336-338`). It has a deadline only on a line that is not canonical and has VTIME set (`lib/libc/ioserv/tty-ldisc.c:127-145`). The console starts canonical with VTIME 0 (`path/devtext.c:805`, `internal/include/sys/ioserv-tty.h:28-46`). In the image only `vi` sets another VTIME (`userland/utils/vi.c:504`), and the measurement modes of `userland/init` (`:873-900`) do not start it. Nobody reads the console between the samples either: the shell waits for the fixture, and the fixtures read nothing. Not enforced."
+
+[[assumption]]
+id = "A-NO-CPULIMIT"
+statement = "No process has a limit on its processor time, so `resched` kills none and sets no special-return flag."
+basis = "The limit starts as infinite (`kernel/init/objects.c:122-129`) and a child inherits it (`kernel/ext/process.c:259-265`). Only `setrlimit` changes it (`servers/roottask/proc/resource.c:79-104`); nothing under `userland`, no server and neither fixture calls it for RLIMIT_CPU. The limit is checked at `kernel/sched/dispatch.c:3189`. Not enforced."
+
+[[assumption]]
+id = "A-TICK-SHARE"
+statement = "The path `tick` is a tick in which one timer is due."
+basis = "Not a claim about the system: the source `irq.timer` counts timers and not ticks. The charge for an expiry and the exit after it is a part that does not depend on the timers due and the same part for each of them, so what k timers due together are charged is at most what k ticks with one each are."
+
+[[assumption]]
+id = "A-QUIET"
+statement = "The path `quiet` is a tick that finds no timer due."
+basis = "Not a claim about the system: a due timer is charged by the source `irq.timer`, whose cost is a whole tick of path `tick` with its exit, and every other tick by `irq.tick`. `params-proposed.md` says why the two cover all ticks."
 
 [[assumption]]
 id = "A-PLT"
@@ -294,7 +339,7 @@ basis = "One hart, server priority 61 above client priority 60, one request outs
 [[assumption]]
 id = "A-SPECRET"
 statement = "A thread on a measured path has at most one thing to do at its special return, and that is to copy a notification."
-basis = "The other flags are set for a thread that begins, ends, is stopped or cancelled, returns from a sleep or a condition variable, or receives a message in another address space; the measured threads do none of it."
+basis = "The other flags are set for a thread that begins, ends, is stopped or cancelled, returns from a sleep or a condition variable, or receives a message in another address space; the measured threads do none of it. The threads of roottask that a timer wakes do, but they are below the fixture, so no exit in a window resumes one while a thread of the fixture is ready."
 
 [[assumption]]
 id = "A-WAIT-FLAGS"
@@ -303,8 +348,8 @@ basis = "`interrupt_wait(0, NULL)` (`tests/userland/rt-latency/chan-load.c:73`).
 
 [[assumption]]
 id = "A-ONE-SHOT"
-statement = "Every armed timer fires once: none has an interval."
-basis = "The heartbeat and every other sleep arm one-shot timers; neither fixture creates a timer. That no server in the image creates one with an interval was not shown."
+statement = "No armed timer has an interval."
+basis = "One timer of the image would have one: the exit retry of roottask (`servers/roottask/proc/exit.c:158-159`). It is not started (A-TIMER-WAITS). The stale-file timer has none (`mem/vm-fd.c:1311`), sleeps and timed waits have none, and the fixtures, `logger` and `virtio-mmio` make no timer."
 
 [[assumption]]
 id = "E-NO-HOOKS"
@@ -339,7 +384,7 @@ basis = "A notification is 16 bytes and its origin 56 (constants of the calls in
 [[assumption]]
 id = "A-ROBUST"
 statement = "No thread holds more than `robust_held` robust or priority-inheriting mutexes."
-basis = "The list `robust_held` of a thread; the kernel enforces no limit. No fixture locks such a mutex; roottask has two (`text_mutex` and `text_out_mutex`, `path/devtext.c:805-806`)."
+basis = "The list `robust_held` of a thread; the kernel enforces no limit. No fixture locks such a mutex; roottask has two (`text_mutex` and `text_out_mutex`, `path/devtext.c:803-804`)."
 
 # ---- what never runs on the measured paths: the branches that lead only there are
 # cut (excluded.tsv), each with the IDs it rests on
@@ -358,19 +403,25 @@ functions = ["thread_destroy", "thread_reap_finish", "connect_soul_free", "conne
 
 [[never]]
 id = "A-NO-FAULT"
-paths = ["ist", "chan", "M4", "tick"]
+paths = ["ist", "chan", "M4", "tick", "quiet"]
 functions = ["usr_fault", "deliver_fault"]
+except = ["resched_default"]
+
+[[never]]
+id = "A-NO-CPULIMIT"
+paths = ["ist", "chan", "M4", "tick", "quiet"]
+calls = ["resched_default->deliver_fault"]
 
 # a timeout that fires gives the waiting call its error
 [[never]]
 id = "A-NO-FAULT"
-paths = ["ist", "chan", "M4", "tick"]
+paths = ["ist", "chan", "M4", "tick", "quiet"]
 functions = ["kcall_err"]
 except = ["force_ready_body"]
 
 [[never]]
 id = "A-BUSY"
-paths = ["ist", "chan", "M4", "tick"]
+paths = ["ist", "chan", "M4", "tick", "quiet"]
 functions = ["cpu_idle"]
 
 [[never]]
@@ -396,7 +447,7 @@ functions = ["kprintf", "kprintf_rl_print"]
 
 [[never]]
 id = "A-LOCAL"
-paths = ["ist", "chan", "M4", "tick"]
+paths = ["ist", "chan", "M4", "tick", "quiet"]
 functions = ["remote_ipc_send", "remote_ipc_vthread", "remote_ipc_end"]
 
 [[never]]
@@ -411,7 +462,7 @@ functions = ["match_deliver_buffered", "msg_channel_match_locked.part.0"]
 
 [[never]]
 id = "A-SPECRET"
-paths = ["ist", "chan", "M4", "tick"]
+paths = ["ist", "chan", "M4", "tick", "quiet"]
 functions = ["connect_detach_complete", "sync_mutex_lock"]
 calls = ["specialret->xfer_cpy_diov/1", "specialret->xfer_cpy_diov/2", "specialret->get_rcvinfo"]
 
@@ -426,8 +477,22 @@ functions = ["timer_insert"]
 calls = []
 
 [[never]]
+id = "A-TIMER-WAITS"
+calls = ["sigevent_deliver_wait->sigevent_exe_limit"]
+
+[[never]]
+id = "A-SETTLE"
+paths = ["tick", "quiet"]  # the interrupted thread had resumed, so the list was empty
+calls = ["kernel_exit->thread_prio_run_deferred/1", "kernel_exit->thread_prio_run_deferred/2"]
+
+[[never]]
+id = "A-QUIET"
+paths = ["quiet"]
+functions = ["clock_catch_up", "sigevent_deliver_wait"]
+
+[[never]]
 id = "A-CLOCKPERIOD"
-paths = ["ist", "chan", "M4", "tick"]
+paths = ["ist", "chan", "M4", "tick", "quiet"]
 functions = ["timer_pending"]
 
 [[never]]
@@ -449,12 +514,12 @@ functions = ["__get_errno_ptr@plt"]
 # the calls of the other fixtures
 [[never]]
 id = "A-FIXTURE-CALLS"
-paths = ["ist", "chan", "tick"]
+paths = ["ist", "chan", "tick", "quiet"]
 functions = ["ksys_msg_sendv", "ksys_msg_replyv", "ksys_msg_receivev"]
 
 [[never]]
 id = "A-FIXTURE-CALLS"
-paths = ["chan", "M4", "tick"]
+paths = ["chan", "M4", "tick", "quiet"]
 functions = ["ksys_interrupt_unmask", "ksys_sync_sem_post", "ksys_interrupt_wait"]
 
 [[never]]
@@ -491,19 +556,18 @@ functions = ["pthread_exit@plt"]
 # ---- parameters
 
 [[param]]
-name = "exit_passes"
-unset = true
-why = "how often kernel_exit starts over; no limit in the code"
-
-[[param]]
 name = "robust_held"
-unset = true
-why = "most robust mutexes held by one thread; no limit in the kernel"
+value = 2
+confirmed = true
+at = ["servers/roottask/path/devtext.c", 803, 'root_mutex_init_pi(&text_mutex);']
+why = "the two such mutexes of roottask"
 
 [[param]]
 name = "thread_slots"
-unset = true
-why = "entries of the longest thread vector of a process that owns a channel"
+value = 93
+confirmed = true
+at = ["kernel/object/vector.c", 230, 'n = nentries + (nentries + 4) / 4;']
+why = "how far the thread vector of roottask grows for 79 threads"
 
 [[param]]
 name = "_TRACE_MAX_INT_NUM"
@@ -588,13 +652,34 @@ why = "the fixtures use SCHED_FIFO only (A-NO-SPORADIC)"
 
 [[param]]
 name = "threads"
-unset = true
-why = "most threads under this load; the kernel has no limit and no one has fixed one"
+load = "L0"
+value = 86
+confirmed = true
+at = ["servers/roottask/include/root-mutex.h", 50, '#define ROOT_POOL_THREADS 75']
+why = "every thread of the image, with the whole pool of roottask"
+
+[[param]]
+name = "threads"
+load = "L1"
+value = 86
+confirmed = true
+at = ["servers/roottask/include/root-mutex.h", 50, '#define ROOT_POOL_THREADS 75']
+why = "as L0: the driver thread is the spinner"
+
+[[param]]
+name = "threads"
+load = "L2"
+value = 84
+confirmed = true
+at = ["servers/roottask/include/root-mutex.h", 50, '#define ROOT_POOL_THREADS 75']
+why = "as L0 without the receiver threads of the fixture"
 
 [[param]]
 name = "timers_armed"
-unset = true
-why = "most armed timers; at least roottask's 5 s heartbeat, no limit in the kernel"
+value = 3
+confirmed = true
+at = ["servers/roottask/path/devtext.c", 213, '#define TEXT_WATCH_ARMED_MS 10']
+why = "the heartbeat, the console watcher and a blocked console read"
 
 [[param]]
 name = "pa_blocks"
@@ -603,23 +688,85 @@ why = "sysram blocks of the board; pa_init prints the number at boot"
 
 [[param]]
 name = "horizon"
-unset = true
-why = "the analysis horizon in cycles; a choice of the task owner"
+value = 1000000000
+confirmed = true
+why = "1 s, a choice"
 
 [[param]]
 name = "send_queue"
-unset = true
-why = "most entries on one send queue; the kernel has no limit. L2 keeps 256 queued, others can add to it"
+load = "L0"
+value = 1
+confirmed = true
+why = "the measured notification"
 
 [[param]]
-name = "irq.timer.*"
-unset = true
-why = "the 1 ms tick (CONFIG_TIMER_HZ=1000): spacing needs the CPU clock in cycles, cost is the sum of the three rows of path `tick`"
+name = "send_queue"
+load = "L1"
+value = 1
+confirmed = true
+why = "the measured notification"
 
 [[param]]
-name = "irq.gpio.*"
-unset = true
-why = "other edges than the measured one: none in the fixture, to be confirmed with the harness"
+name = "send_queue"
+load = "L2"
+value = 257
+confirmed = true
+at = ["scripts/milkv-duo/matrix.py", 76, 'a.append("--depth=256")']
+why = "the 256 the fixture queues and the measured one"
+
+# a tick with no timer due
+
+[[param]]
+name = "irq.tick.burst"
+value = 1
+confirmed = true
+why = "one more can be pending"
+
+[[param]]
+name = "irq.tick.spacing"
+value = 1000000
+confirmed = true
+why = "CONFIG_TIMER_HZ=1000 at 1 GHz"
+
+[[param]]
+name = "irq.tick.cost"
+value = "@quiet-vector+@quiet-handler+@quiet-exit"
+confirmed = true
+why = "the three rows of path quiet"
+
+[[param]]
+name = "irq.tick.delays"
+value = "trap,service,wake,rt"
+confirmed = true
+why = "every stage of M2 and M4"
+
+# a timer that fires
+
+[[param]]
+name = "irq.timer.burst"
+value = 3
+confirmed = true
+id = "A-TIMER-SPACING"
+why = "timers_armed"
+
+[[param]]
+name = "irq.timer.spacing"
+value = 3333333
+confirmed = true
+id = "A-TIMER-SPACING"
+why = "10 ms over timers_armed"
+
+[[param]]
+name = "irq.timer.cost"
+value = "@tick-vector+@tick-handler+@tick-exit"
+confirmed = true
+why = "the three rows of path tick"
+
+[[param]]
+name = "irq.timer.delays"
+value = "trap,service,wake,rt"
+confirmed = true
+why = "every stage of M2 and M4"
 
 # ---- indirect jumps: [function, file, line, text of the line]
 
@@ -914,6 +1061,20 @@ steps = [
     ["tick-exit", "kernel", "kernel_exit", "sret"],
 ]
 
+# The same with no timer due (A-QUIET), for
+# irq.tick.cost = @quiet-vector+@quiet-handler+@quiet-exit
+[[path]]
+path = "quiet"
+load = "L0,L1,L2"
+endpoint = "source"
+irq = "off"
+steps = [
+    ["quiet-vector", "kernel", "__strap_entry", "strap_handler_c"],
+    ["quiet-handler", "kernel", "strap_handler_c>amoadd.d#1", "kernel_exit"],
+    ["quiet-handler", "kernel", "strap_handler_c>amoadd.d#1", "ret"],
+    ["quiet-exit", "kernel", "kernel_exit", "sret"],
+]
+
 # ---- loops
 
 [[loop]]
@@ -952,18 +1113,18 @@ why = "the ready threads of one priority"
 file = "kernel/core/misc.c"
 line = 228
 text = 'for (;;) {'
-bound = "2 * NUM_PRI"
-id = "E-PRIL"
-why = "pril_add: one turn an occupied level"
+bound = "min(2 * NUM_PRI, threads + send_queue)"
+id = "A-PRIL"
+why = "pril_add: one turn an occupied level, and a level has an entry"
 at = [230, 238]
 
 [[loop]]
 file = "kernel/core/misc.c"
 line = 277
 text = 'for (;;) {'
-bound = "2 * NUM_PRI"
-id = "E-PRIL"
-why = "pril_rem: one turn an occupied level"
+bound = "min(2 * NUM_PRI, threads + send_queue)"
+id = "A-PRIL"
+why = "pril_rem: one turn an occupied level, and a level has an entry"
 at = [279, 282]
 
 [[loop]]
@@ -1059,9 +1220,9 @@ at = [607]
 file = "kernel/thread/prio-defer.c"
 line = 110
 text = 'for (pp = &prio_defer_head[cpu - 1]; *pp;'
-bound = "threads"
-id = "A-THREADS"
-why = "the servers whose priority is deferred on this hart"
+bound = "min(threads, 2)"
+id = "A-SETTLE"
+why = "the servers on the list"
 
 [[loop]]
 file = "kernel/sync/wait.c"
@@ -1273,15 +1434,24 @@ text = 'while (itp) {'
 bound = "1"
 id = "A-CLOCK-HANDLER"
 why = "the handlers of the timer's level; the queue ends after the one there is"
-at = [724, 725, 726, 727, 730]
+at = [724, 725, 727, 730]
+effects = [725]
+
+[[loop]]
+file = "arch/riscv/trap-handler.c"
+line = 726
+text = 'if (itp->handler) {'
+bound = "0"
+id = "A-CLOCK-HANDLER"
+why = "the compiler made a loop of its own for entries without a handler; the one there is has one"
 
 [[loop]]
 file = "arch/riscv/trap-handler.c"
 line = 760
 text = 'while (itp) {'
-bound = "INTR_LEVEL_ATTACH_MAX"
-id = "E-ATTACH"
-why = "the attachments of the claimed level"
+bound = "1"
+id = "A-ONE-ATTACH"
+why = "the attachments of the claimed level; the fixture makes the only one"
 at = [757, 758, 759, 760, 761, 765, 783, 788, 795]
 
 [[loop]]
@@ -1327,6 +1497,9 @@ bound = "threads"
 id = "A-THREADS"
 why = "the threads of the process that last received on the channel"
 at = [472, 478, 487, 490]
+on = [
+    {paths = ["ist", "chan", "M4"], bound = "1", id = "A-FIXTURE-CHANNEL", why = "the one thread that receives on the channel of the fixture"},
+]
 
 [[loop]]
 file = "kernel/sync/wait.c"
@@ -1341,9 +1514,9 @@ at = [297, 298, 299, 300, 303, 306, 307, 308]
 file = "kernel/core/misc.c"
 line = 199
 text = 'for (;;) {'
-bound = "2 * NUM_PRI"
-id = "E-PRIL"
-why = "pril_find_insertion: one turn an occupied level"
+bound = "min(2 * NUM_PRI, threads + send_queue)"
+id = "A-PRIL"
+why = "pril_find_insertion: one turn an occupied level, and a level has an entry"
 at = [200, 201, 203]
 
 [[loop]]
@@ -1519,10 +1692,14 @@ measured = true
 file = "arch/riscv/exit.c"
 line = 157
 text = 'for (;;) {'
-bound = "exit_passes"
+bound = "2 * timers_armed + 12"
 id = "A-EXIT-PASSES"
-why = "the passes before a thread resumes"
+why = "each pass but the last uses up something that cannot come back before the thread resumes (`params-proposed.md`)"
 at = [122, 146, 160, 243, 273, 293, 332, 343, 359, 373, 374, 375, 376]
+on = [
+    {paths = ["tick"], bound = "14", id = "A-EXIT-PASSES,A-TICK-SHARE", why = "one timer is due"},
+    {paths = ["quiet"], bound = "12", id = "A-EXIT-PASSES,A-QUIET", why = "no timer is due"},
+]
 
 [[loop]]
 file = "arch/riscv/exit.c"
@@ -1545,9 +1722,9 @@ at = [42, 252]
 file = "kernel/thread/prio-defer.c"
 line = 73
 text = 'for (;;) {'
-bound = "threads"
-id = "A-THREADS"
-why = "the servers whose priority is deferred on this hart"
+bound = "min(threads, 2)"
+id = "A-SETTLE"
+why = "the servers taken off the list, one a turn"
 at = [75, 85, 86, 87, 88, 90, 94]
 
 [[loop]]
@@ -1566,6 +1743,7 @@ bound = "timer_queues"
 id = "A-CLOCKPERIOD"
 why = "the timer queues"
 at = [574, 575, 577, 647, 648]
+effects = [583]
 
 [[loop]]
 file = "kernel/time/timer-core.c"
@@ -1575,6 +1753,7 @@ bound = "timer_slots"
 id = "A-CLOCKPERIOD"
 why = "the slots of one queue; the visits end at the current slot"
 at = [601]
+effects = [615, 627]
 
 [[loop]]
 file = "kernel/time/timer-core.c"
@@ -1592,6 +1771,10 @@ text = 'for (i = 0; i < n; i++) {'
 bound = "min(51, timers_armed)"
 id = "A-TIMERS"
 why = "the recorded fires, at most 51 (`++nfires > 50`)"
+effects = [660]
+on = [
+    {paths = ["tick"], bound = "1", id = "A-TICK-SHARE", why = "one timer is due"},
+]
 
 [[loop]]
 file = "kernel/trace/core.c"
@@ -1939,6 +2122,76 @@ at = "interrupt_ist_claim>ld#5"
 bound = "1"
 id = "A-ONE-HART"
 why = "the claim of the wait: nobody else can take it on one hart, so it is not repeated"
+
+# ---- counts over nested loops: the branch that stops them all
+
+[[total]]
+at = "timer_expiry>bltu#3"
+bound = "min(51, timers_armed)"
+id = "A-TIMERS"
+why = "`++nfires > 50` (`timer-core.c:615`) ends the walk of all slots and queues; and no more than the armed timers, each of which fires once (A-ONE-SHOT)"
+on = [
+    {paths = ["quiet"], bound = "0", id = "A-QUIET", why = "no timer is due"},
+    {paths = ["tick"], bound = "min(1, timers_armed)", id = "A-TICK-SHARE", why = "one timer is due"},
+]
+
+# ---- how often an instruction runs in one call, over all loops
+
+[[count]]
+in = "channel_lend_pending"
+file = "kernel/sync/wait.c"
+lines = [446, 447, 448, 450, 451]
+text = "if (*ip >= prp->threads.nentries) {"
+bound = "thread_slots + 1"
+id = "A-THREADSLOTS"
+why = "`*ip` starts at 0, every look adds 1 to it and nothing takes it back, over all calls for one channel; the look that finds the end is the last"
+
+[[count]]
+in = "kernel_exit"
+file = "arch/riscv/exit.c"
+lines = [208]
+text = "clock_catch_up();"
+bound = "2 * timers_armed"
+id = "A-EXIT-PASSES"
+why = "it runs only after an interrupt in the kernel met an overdue timer, and fires that timer; one more interrupt can meet the same timer before it is fired"
+on = [
+    {paths = ["tick"], bound = "2", id = "A-EXIT-PASSES,A-TICK-SHARE", why = "one timer is due"},
+]
+
+[[count]]
+in = "kernel_exit"
+file = "arch/riscv/exit.c"
+lines = [120, 141]
+text = "thread_prio_run_deferred();"
+bound = "1"
+id = "A-SETTLE"
+why = "it runs only when a server is on the list; one run empties it, and nothing adds one before the thread resumes"
+
+[[count]]
+in = "kernel_exit"
+file = "arch/riscv/exit.c"
+lines = [291, 368]
+text = "resched();"
+bound = "timers_armed + 5"
+id = "A-EXIT-PASSES"
+why = "each call either switches the thread, of which there are at most `timers_armed` + 3, or uses up a pending priority, or is the last before the thread resumes (`params-proposed.md`)"
+on = [
+    {paths = ["tick"], bound = "6", id = "A-EXIT-PASSES,A-TICK-SHARE", why = "one timer is due"},
+    {paths = ["quiet"], bound = "5", id = "A-EXIT-PASSES,A-QUIET", why = "no timer is due"},
+]
+
+[[count]]
+in = "kernel_exit"
+file = "arch/riscv/exit.c"
+lines = [331]
+text = "specialret(thp);"
+bound = "timers_armed + 6"
+id = "A-EXIT-PASSES"
+why = "the thread at the entry and the one of each of the `timers_armed` + 3 switches (A-SPECRET), and one that the measured interrupt cuts short"
+on = [
+    {paths = ["tick"], bound = "7", id = "A-EXIT-PASSES,A-TICK-SHARE", why = "one timer is due"},
+    {paths = ["quiet"], bound = "6", id = "A-EXIT-PASSES,A-QUIET", why = "no timer is due"},
+]
 
 # ---- the irqoff records of scripts/preempt-inventory.txt
 

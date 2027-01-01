@@ -200,11 +200,12 @@ def ipath():
     loops = [("x.elf", "outer", "n - 1", "x.S", "-", "A1", "Asserted"),
              ("x.elf", "inner", "n", "x.S", "x.c", "P1", "Proven")]
 
-    def tables(*paths, params=(), loop=loops, indirect=(), sites=(), cache=()):
+    def tables(*paths, params=(), loop=loops, indirect=(), sites=(), cache=(), ids=()):
         put("paths", PATHS, *[("R0", "+i") + p + ("-",) * (11 - len(p)) for p in paths])
         put("loops", "elf address bound source evidence_file evidence_id status", *loop)
-        put("params", "load name value", ("*", "horizon", 100000), ("*", "n", 1),
-            ("L0", "n", 4), *params)
+        rows = ("*", "horizon", 100000), ("*", "n", 1), ("L0", "n", 4), *params
+        put("params", "load name value" + " evidence_id" * bool(ids),
+            *[r + ((dict(ids).get(r[1], "-"),) if ids else ()) for r in rows])
         put("indirect", "elf address targets", *indirect)
         put("sites", "elf address class", *sites)
         put("cache", "elf address access drops argument", *cache)
@@ -286,6 +287,25 @@ def ipath():
     rc, out, b = go()
     ck("ipath: a source that is two segments long", rc == 0 and {  # 285 + 3 * 24
         x["endpoint"]: x["bound"] for x in b}["service"] == "357", (out, b))
+    tables(*rows, params=irq, ids=[("irq.tick.spacing", "A9")])
+    rc, out, b = go()
+    ck("ipath: the assumption of a source is in every bound that it delays, and no other",
+       rc == 0 and {x["endpoint"] for x in b if "A9=1" in x["assumptions"]} == {"service", "wake"},
+       (out, b))
+    tables(*rows, params=irq, ids=[("n", "A9")])
+    rc, out, _ = go()
+    ck("ipath: an assumption of a parameter of no source: exit 2", rc == 2 and "source only" in out,
+       out)
+    # One loop, with a row for the path tick and one for all others: a bound needs both.
+    tables(("p", "s", "rt", "-", "start", "ret") + part,
+           ("tick", "tick", "source", "-", "start", "ret") + part,
+           params=irq[:1] + [("*", "irq.tick.spacing", 10000)] + irq[2:3] +
+           [("*", "irq.tick.delays", "rt")])
+    put("loops", "elf address bound source evidence_file evidence_id status kind paths",
+        *[x + ("loop", "-") for x in loops], loops[0][:5] + ("A7", "Asserted", "loop", "tick"))
+    rc, out, b = go()
+    ck("ipath: two rows for one loop, the path's and the source's, are both named",
+       rc == 0 and b[0]["assumptions"] == "A1=1,A7=1,P1=1" and b[0]["asserted"] == "2", (out, b))
     # A site without a row: no class has a bound. An open one: only its own has none.
     for name, use, want in (
             ("a window that no row names", rows[:-1], {"3": "irqoff-part"}),

@@ -1,7 +1,8 @@
-# Proposed parameter values (R0+i, Milk-V Duo 256M)
+# Parameter values and where they come from (R0+i, Milk-V Duo 256M)
 
-Proposals for review. Nothing here is in `params.tsv`, and `ipath.py` gives no
-bound until the owner of Task M has confirmed a value for every parameter.
+The owner of Task M has confirmed the values of the last section. They are in
+`params.tsv`, which is generated from `scripts/wcet/paths.toml`. `pa_blocks` has no
+value yet. To confirm a value is to accept it as an assumption; it proves nothing.
 
 *Enforced* means that code or configuration keeps the value from being
 exceeded. *Assumption* means that it was read from the programs of the image and
@@ -13,31 +14,34 @@ that nothing stops it from being wrong.
 | --- | --- | --- | --- | --- |
 | `threads` | 86 | 86 | 84 | assumption |
 | `thread_slots` | 93 | 93 | 93 | follows from `threads` |
-| `timers_armed` | 4 | 4 | 4 | assumption |
+| `timers_armed` | 3 | 3 | 3 | assumption |
 | `send_queue` | 1 | 1 | 257 | assumption; the 256 are set by the fixture |
 | `robust_held` | 2 | 2 | 2 | assumption |
-| `irq.timer.*` | see below | same | same | tick enforced, number of early ticks assumed |
+| `irq.tick.*` | see below | same | same | rate enforced, clock rate from a document |
+| `irq.timer.*` | see below | same | same | follows from `timers_armed` and the shortest wait (A-TIMER-SPACING) |
 | `irq.gpio.*` | no source | no source | no source | enforced by the fixture |
 | `horizon` | 1000000000 | same | same | choice, not a fact |
-| `exit_passes` | **none** | **none** | **none** | no defensible value |
 | `pa_blocks` | **none** | **none** | **none** | to be read from a boot log |
 
 L0 is the fixture and the servers, L1 adds a spinner at the lowest priority, L2
 (`chan` only) adds 256 queued notifications. Parameters are per load and not per
 path, so each value is the largest over the paths of that load.
 
-## These values give no finite bound yet
+## Are the bounds finite?
 
-A run with these values and placeholder costs stops at the horizon for every stage of
-M2 and M4. What the tables charge for one tick is more than one tick period, so
-the sum over the ticks never settles. It is so for much smaller values of
-`threads` and `timers_armed`, too. The product comes from `timer_expiry`: queues, slots
-and due timers, for each the delivery of a notification with
-`channel_lend_pending`, for up to three runs of the handler in one interrupt, and
-once more in `kernel_exit`. Part of it is over-approximation (512 steps for each
-priority list, a full scan batch for each timer, the timer limit charged for each slot
-visited). Confirming the values does not remove this; the charge for one tick must
-get tighter first. A larger horizon does not help.
+With these values and placeholder costs, every M2 and M4 sum converges. Before the
+last round of tightening none did. Two limits of that statement:
+
+- **The margin is small.** The sum over the ticks converges only while the ticks cost
+  less than the time between them. With every placeholder cost doubled it no longer
+  does, for any stage. Whether it does with calibrated costs is open.
+- **M2 stays `-part`.** Three pieces have no row: the delay from the pin to the
+  vector, the longest window with interrupts off, and the rest of a kernel call that
+  the edge interrupted. Only `rt` of M4 is a whole bound.
+
+What is left is mostly `kernel_exit`: each one is charged for all its restarts, for
+up to `2 * timers_armed` expiries with all timers due in each, and for the settle of
+two servers.
 
 ## threads
 
@@ -77,13 +81,13 @@ of the fixtures have 8 entries.
 | Timer | Source |
 | --- | --- |
 | heartbeat, sleeps 5 s | `servers/roottask/sys/main.c:81` |
-| console watcher, waits 50 ms or 10 ms | `servers/roottask/path/devtext.c:212-213`, `:231` |
-| retry of a process exit | `servers/roottask/proc/exit.c:240` |
-| stale mapped files | `servers/roottask/mem/vm-fd.c:1542` |
+| console watcher, waits 50 ms, or 10 ms while a poller is armed | `servers/roottask/path/devtext.c:212-213`, `:231` |
+| a blocked console read, sleeps 10 ms, or less before a termios deadline | `servers/roottask/path/devtext.c:336-340` |
 
-**4**, an assumption: no other thread is in a wait with a timeout. A blocked console
-read would add one (`devtext.c:339`). The fixtures arm no timer in a measured run.
-The kernel sets no limit.
+**3**, an assumption: no other thread is in a wait with a timeout. Roottask makes two
+more timers, for exits that fail (`proc/exit.c:240`) and for stale files
+(`mem/vm-fd.c:1542`). Neither is started in a measured run (A-TIMER-WAITS in
+`loops.md`). The fixtures arm none. The kernel sets no limit.
 
 ## send_queue
 
@@ -100,27 +104,60 @@ another channel is walked on a measured path. Roottask's channel has no limit.
 
 **2**, an assumption. The fixtures hold none. Roottask has two robust mutexes that
 inherit priority, `text_mutex` and `text_out_mutex`
-(`servers/roottask/path/devtext.c:805-806`). The kernel sets no limit.
+(`servers/roottask/path/devtext.c:803-804`). The kernel sets no limit.
 
-## irq.timer
+## irq.tick and irq.timer
 
-| Field | Value | Derivation |
+Two sources, so that a tick without work is not charged for a timer.
+
+| Field | `irq.tick` | `irq.timer` |
 | --- | --- | --- |
-| `spacing` | 1000000 | `CONFIG_TIMER_HZ=1000`, 1 GHz (`docs/milkv-duo.md:4`) |
-| `burst` | 5 | 1 + `timers_armed`, see below |
-| `cost` | `@tick-vector+@tick-handler+@tick-exit` | the rows of path `tick` |
-| `delays` | `trap,service,wake,rt` | every stage of M2 and M4 |
+| counts | ticks with no timer due | timers that fire |
+| `spacing` | 1000000 | 3333333 |
+| `burst` | 1 | 3 |
+| `cost` | `@quiet-vector+@quiet-handler+@quiet-exit` | `@tick-vector+@tick-handler+@tick-exit` |
+| `delays` | `trap,service,wake,rt` | `trap,service,wake,rt` |
 
-**The spacing alone is not a bound.** `arch_timer_program_next`
-(`arch/riscv/cpu-misc.c:814-828`) arms the next interrupt earlier than one tick when
-a timer is due earlier. Each early interrupt belongs to an armed timer, and a
-periodic one is armed again at least 10 ms later. So in a window shorter than 10 ms
-there are at most `timers_armed` early interrupts, and 1 more that was pending.
+**irq.tick.** `CONFIG_TIMER_HZ=1000` and 1 GHz (`docs/milkv-duo.md:4`).
+`arch_timer_program_next` (`arch/riscv/cpu-misc.c:814-831`) sets the next interrupt one
+tick ahead, or earlier when a timer is due earlier. So an interrupt that comes early
+belongs to a timer, and any other one is a whole tick after the one before. 1 more
+can be pending.
 
-Assumptions: the window is shorter than 10 ms (not shown, see above);
-the backlog interval of 100 us (`cpu-misc.c:783`, `:829`) is not used, which needs
-more than 50 timers due at once; rounding of the deadline does not cause a second
-early interrupt. The clock rate is from the document and was not measured.
+**irq.timer.** A timer that has fired is armed again by its thread and is not due within
+the next 10 ms. So at most `timers_armed` fire in each 10 ms, which burst `timers_armed`
+and spacing 10 ms / `timers_armed` cover, however long the window is.
+
+The 10 ms are an assumption, **A-TIMER-SPACING**, and not a property of the code. The
+heartbeat (5 s) and the console watcher (10 or 50 ms) always keep them. A blocked console
+read does not: it sleeps less when its termios deadline is nearer
+(`servers/roottask/path/devtext.c:336-338`). For the measured loads:
+
+- Only a line that is not canonical and has VTIME set gives a read a deadline
+  (`lib/libc/ioserv/tty-ldisc.c:127-145`). The console starts canonical with VTIME 0
+  (`path/devtext.c:805`, `internal/include/sys/ioserv-tty.h:28-46`).
+- In the image only `vi` sets another VTIME (`userland/utils/vi.c:504`). The measurement
+  modes do not start it (`userland/init:873-900`).
+- Nobody reads the console between the samples: the shell waits for the fixture, and the
+  fixtures read nothing.
+
+`params.tsv` names the ID beside the burst and the spacing, and `ipath.py` lists it for
+every bound that this source delays.
+
+**Why the two cover every tick.**
+
+- A tick that finds no timer due is one of `irq.tick`.
+- A tick that finds k timers due is charged k times. The charge for an expiry and the
+  exit after it is a part that does not depend on k, and a part for each timer. k
+  times both parts is no less than the first part and k times the second.
+- A tick inside the kernel only sets the timer again (`arch/riscv/trap-handler.c:713-719`),
+  which is less than either charge. If a timer is overdue then, `clock_catch_up` fires
+  it at the exit. That is in the exit of path `tick`, and once more in every exit
+  on the measured path itself.
+
+Assumptions: the backlog interval of 100 us (`cpu-misc.c:783`, `:829`) is not used, which
+needs more than 50 timers due at once; rounding a deadline does not cause a second early
+interrupt. The clock rate was not measured.
 
 ## irq.gpio
 
@@ -136,22 +173,85 @@ interrupt counters of a run can confirm.
 **1000000000** cycles (1 s). A choice: `ipath.py` stops when a bound passes it, and a
 bound below it does not depend on it.
 
+## exit_passes: a bound in place of the parameter
+
+`kernel_exit` has no counter, but each of its nine restarts uses up something, and little
+of that can come back before a thread runs again. So no value is needed, and no change
+of the kernel either. T is `timers_armed`.
+
+| Restart (`arch/riscv/exit.c`) | Condition | How often |
+| --- | --- | --- |
+| `:218` settle on an idle hart | no active thread and a server on the list | never (A-BUSY) |
+| `:243` dead thread | the active thread is dead or has no process | never (A-NO-TEARDOWN) |
+| `:274` timer drain | `timer_ops_delayed`, and the thread changed in the drain | never: only a queue retired by a new clock period sets it (A-CLOCKPERIOD) |
+| `:294` pending priority | `resched` changed the thread | a switch |
+| `:332` special return | the thread has a special-return flag | T + 5, see below |
+| `:342` settle | a server on the list | once: nothing adds one before a thread runs (A-SETTLE) |
+| `:362` cancel | `RTMUX_ATF_CANCEL` | never (A-NO-TEARDOWN) |
+| `:375` flag to reschedule | `resched` changed the thread, **or** the thread has a special-return flag | a switch; the second part never, see below |
+| `:379` other flags | a flag that is not one of the three | never: there are only three (`kernel/include/core/macros.h:722-728`) |
+
+*Switches: at most T + 3.* `resched` picks the first ready thread, so another change needs
+a new cause: the state at the entry (1), the priorities changed by the settle (1), the
+measured interrupt (1), or a timer that wakes a thread. A timer fires once, and only its
+thread can arm it again, which cannot run before `kernel_exit` is done: T in all.
+
+*Restart at `:375` without a switch.* The special-return flags were clear at `:330` in the
+same pass. So one must have been set on the running thread since, and nothing does that:
+
+- `resched` itself sets one only when the process is past its limit of processor time
+  (`kernel/sched/dispatch.c:3189-3203`, through `deliver_fault`). No process has such a
+  limit: **A-NO-CPULIMIT**.
+- A kill, a stop or a cancel sets one: A-NO-TEARDOWN.
+- The other flags are set for a thread that waits, or by a kernel call of the thread
+  itself (`kernel/ipc/notification.c:213`, `kernel/ipc/fastmsg.c:3430`,
+  `kernel/time/timer-core.c:1237`, `kernel/sync/wait.c:2392`,
+  `kernel/thread/lifecycle.c:1786`). The running thread does neither here.
+- An interrupt in this stretch is a tick, which only sets the timer again, or the measured
+  one, which wakes a thread that waits.
+
+*Special returns: at most T + 5.* One for the thread at the entry and for each one switched
+to (A-SPECRET), T + 4. One more because `specialret` gives up before its work is done
+when a higher priority became pending (`SPECRET_PREEMPT`, `kernel/thread/special-return.c:43`).
+Only the measured interrupt can raise one between `:284` and there.
+
+*Sum.* (T + 3) + (T + 5) + 1 = 2T + 9 restarts. The bound in the tables is
+**2 * `timers_armed` + 12**. It was found with a coarser count and is kept, as it is larger.
+How long the exit takes, or how many ticks arrive in it, does not enter: a tick in the
+kernel only sets the timer again.
+
+*Calls*, in one `kernel_exit`:
+
+| Call | Needed | In the tables |
+| --- | --- | --- |
+| `resched` at `:291` | T + 2: each uses up a pending priority, of the entry, a timer or the measured interrupt | T + 5 |
+| `resched` at `:368` | T + 4: each switches, or is the last | T + 5 |
+| `specialret` | T + 5 | T + 6 |
+| `thread_prio_run_deferred` | 1 | 1 |
+| `clock_catch_up` | 2T: it needs a tick that met an overdue timer and fires that timer; one more tick can meet the same timer before it is fired | 2T |
+
+The argument rests on the assumptions named and on one measured interrupt in a window. It
+is for one hart, where no other one sends flags.
+
+*Not covered by any row.* After a `resched` at `:368` that changes nothing, the loop ends with
+interrupts on (`:347`, `:382`), until `__kernel_restore` turns them off
+(`arch/riscv/entry.S:40`). An interrupt in that stretch wakes its thread and sets the flag
+to reschedule, but nothing looks at it again before the return. From reading the code, the
+thread then waits for the next interrupt or kernel call, up to one tick. This was not
+tried on the board. It belongs to the open segment `W_kcall`, which has to include it.
+
 ## No defensible value
 
-- **`exit_passes`** (needed by every `wake` bound and by `rt`): `kernel_exit` starts
-  over at nine places (`arch/riscv/exit.c:218`, `243`, `274`, `294`, `332`, `342`,
-  `362`, `375`, `379`) and has no counter. Each pass needs new work: a deferred
-  settle, a timer, a pending preemption, a special return or an asynchronous flag.
-  A limit needs an argument about how often an interrupt can raise one of these
-  again, or a limit in the kernel. A count measured on the board would be an
-  observation and not a bound.
 - **`pa_blocks`** (only for lock class PA, not for M2 or M4): the number in the line
   `pa_init: %u sysram blocks` at boot (`kernel/ext/pa.c:313`). No boot log of the
   board is in the repository.
+  Only the `irqoff` rows of class PA depend on it. But `ipath.py` evaluates every loop row
+  of an ELF before it searches, so until the value is there it stops with exit 2 for all
+  bounds, those of M2 and M4 included.
 
 ## As rows of params.tsv
 
-After confirmation; `exit_passes` and `pa_blocks` are missing on purpose.
+Confirmed by the owner of Task M; `pa_blocks` is missing on purpose.
 
 ```tsv
 load	name	value
@@ -159,14 +259,18 @@ L0	threads	86
 L1	threads	86
 L2	threads	84
 *	thread_slots	93
-*	timers_armed	4
+*	timers_armed	3
 L0	send_queue	1
 L1	send_queue	1
 L2	send_queue	257
 *	robust_held	2
 *	horizon	1000000000
-*	irq.timer.burst	5
-*	irq.timer.spacing	1000000
+*	irq.tick.burst	1
+*	irq.tick.spacing	1000000
+*	irq.tick.cost	@quiet-vector+@quiet-handler+@quiet-exit
+*	irq.tick.delays	trap,service,wake,rt
+*	irq.timer.burst	3
+*	irq.timer.spacing	3333333
 *	irq.timer.cost	@tick-vector+@tick-handler+@tick-exit
 *	irq.timer.delays	trap,service,wake,rt
 ```

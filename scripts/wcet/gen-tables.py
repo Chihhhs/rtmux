@@ -20,8 +20,18 @@ computes is a bound, and none is printed.
 
 How a judgement finds its address:
   loop      a loop whose header or latch belongs to the loop statement at
-            file:line, or to a line listed in `at` when the statement has no code
+            file:line, or to a line listed in `at` when the statement has no code.
+            bound is the number of rounds. `effects` lists lines with an effect
+            that only a round has; where no pass from the header avoids them, the
+            header begins a round each time it runs, and the back edges are one
+            fewer than the rounds (Tables.turned)
+            `on` gives a bound of its own for the paths it names
   region    an instruction of a cycle that has several entries
+            A loop that got several nested headers keeps one bound for all of
+            them (kind `within`): the outermost has the row, the others name it
+  total     a branch that caps a count over nested loops (ipath.py, Paths.cap)
+  count     the instructions of function `in` that belong to a line of `lines`,
+            also those inlined there: how often each runs in one call of it
   indirect  the indirect jump that belongs to file:line
   never     a function or a call that does not run; the branches that lead
             nowhere else are excluded (class Never)
@@ -54,11 +64,11 @@ SIE = "sstatus"
 PATHS = ("config", "build", "path", "segment", "endpoint", "lock_class", "entry", "exit",
          "elf", "sha256", "load", "irq", "symbol", "source")
 LOOPS = ("elf", "address", "bound", "source", "evidence_file", "evidence_id", "status",
-         "kind", "symbol")
+         "kind", "paths", "symbol")
 EXCLUDED = ("elf", "address", "excluded", "source", "evidence_id", "status", "paths",
             "symbol")
 INDIRECT = ("elf", "address", "targets", "source", "evidence_id")
-PARAMS = ("load", "name", "value", "source")
+PARAMS = ("load", "name", "value", "source", "evidence_id")
 
 
 NEVER = "it runs only if a function runs that is said never to"
@@ -112,7 +122,8 @@ class Image:
         self.starts = sorted(self.elf.names)
         self.frames = {}
         self.targets = {}
-        self.shapes = {}
+        self.shapes, self.preds = {}, {}
+        self.order = sorted(self.elf.insns)
 
     def start(self, a):
         return self.starts[bisect.bisect_right(self.starts, a) - 1]
@@ -171,6 +182,22 @@ class Image:
                 for x, k in p.walk(f).items()}
         return self.shapes[f].get(a, [])
 
+    def body(self, h, latches):
+        """The natural loop of header h, calls taken to come back."""
+        f, p = self.start(h), Finder(self.elf, self.targets)
+        if f not in self.preds:
+            pred = self.preds[f] = collections.defaultdict(list)
+            for a in self.within(f):
+                for n in p.flow(self.elf.insns[a])[0]:
+                    pred[n].append(a)
+        return ipath.reachable(latches, self.preds[f], {h}) | {h}
+
+    def within(self, f):
+        """The instructions of the function that begins at f."""
+        k = bisect.bisect_right(self.starts, f)
+        end = self.starts[k] if k < len(self.starts) else self.order[-1] + 1
+        return self.order[bisect.bisect_left(self.order, f):bisect.bisect_left(self.order, end)]
+
     def reach(self, a):
         seen, queue = set(), [a]
         while queue:
@@ -184,9 +211,10 @@ class Image:
 class Finder(ipath.Paths):
     """ipath's search; a loop or an indirect jump without an entry is noted, not fatal."""
 
-    def __init__(self, elf, targets, regions=(), cuts=None):
+    def __init__(self, elf, targets, regions=(), cuts=None, totals=None):
         self.unknown, self.kept = set(), {}
-        super().__init__(elf, Unit(), {}, targets, {}, {}, dict.fromkeys(regions, (1, "-")), cuts)
+        super().__init__(elf, Unit(), {}, targets, {}, {}, dict.fromkeys(regions, (1, "-")), cuts,
+                         totals)
         self.plain = Finder(elf, targets) if cuts else None
 
     def forget(self):
@@ -626,9 +654,10 @@ class Tables:
         self.bad.append(s)
 
     def evidence(self, e, what):
-        if e["id"] not in self.assumed:
-            self.fail(f"{what}: no assumption {e['id']}")
-        self.ids[e["id"]] += 1
+        for i in e["id"].split(","):
+            if i not in self.assumed:
+                self.fail(f"{what}: no assumption {i}")
+            self.ids[i] += 1
         if e.get("status", "Asserted") != "Asserted":
             self.fail(f"{what}: only Asserted is supported, no proof is run here")
 
@@ -690,11 +719,13 @@ class Tables:
                 regions = [self.anchor(im, e["at"]) for e in self.j.get("region", [])
                            if e.get("elf", "kernel") == n]
                 cuts = v.cuts if v else None
-                f = Finder(im.elf, im.targets, regions, cuts)
+                totals = {self.anchor(im, e["at"]): (1, "-") for e in self.j.get("total", [])
+                          if e.get("elf", "kernel") == n}
+                f = Finder(im.elf, im.targets, regions, cuts, totals)
                 # ipath.py itself, with every loop bounded: it has the last word, as an
                 # unknown target can lead anywhere, also from code off the path.
                 f.strict = ipath.Paths(im.elf, Unit(), Once(), im.targets, {}, {},
-                                       dict.fromkeys(regions, (1, "-")), cuts)
+                                       dict.fromkeys(regions, (1, "-")), cuts, totals)
                 same[key] = v, f
             self.never[n, s], self.finders[n, s] = same[key]
 
@@ -1033,9 +1064,9 @@ class Tables:
         # That something cannot reach the exit rests on branches and targets, too.
         s.used_cuts |= s.strict.used_cuts
         s.used_targets |= s.strict.used_targets
-        if s.strict.used - heads.keys() - set(s.regions):
+        if s.strict.used - heads.keys() - set(s.regions) - s.totals.keys():
             return ["a loop that only ipath.py meets, at " + ", ".join(
-                where(im, x) for x in sorted(s.strict.used - heads.keys() - set(s.regions)))]
+                where(im, x) for x in sorted(s.strict.used - heads.keys() - set(s.regions) - s.totals.keys()))]
         if row["path"] == "irqoff":
             why = [f"the targets at {where(im, a)} are those of the measured paths only"
                    for e in self.j["indirect"] if e.get("live") or e.get("measured") for a in
@@ -1053,6 +1084,33 @@ class Tables:
         self.paths.append(self.complete(dict(
             row, entry=f"{entry:x}", exit=f"after:{x}" if after else x), image, entry))
         return []
+
+    def turned(self, im, e, h, latches):
+        """The bound on the back edges to header h, for at most `bound` rounds.
+
+        A back edge ends one round and begins the next look at the loop. A loop that
+        tests at its top runs its header once more than it has rounds, so its back
+        edges are as many as its rounds. When the compiler tests at the end, the
+        header runs only once it is known that there is a round. That is so if no way
+        from the header gets to a latch, or out of the loop and back to the caller,
+        without an instruction that cannot be done ahead (a store, an atomic, a call,
+        a branch on what the round has read) and belongs to a line that runs in a
+        round only. Then the header runs once a round, and one back edge fewer.
+        """
+        if "effects" not in e:
+            return e["bound"]
+        f = im.start(h)
+        im.next(h)
+        succ = im.shapes[f]
+        im.load_lines(succ)
+        done = {a for a in succ if (im.elf.insns[a].op in ipath.STORE | ipath.BRANCH | {"jal", "jalr"} or
+                                    im.elf.insns[a].op.startswith("amo")) and
+                any(g == e["file"] and n in e["effects"] for _, g, n in im.lines(a))}
+        free = ipath.reachable([h], succ, done)
+        p = Finder(im.elf, im.targets)
+        flow = {a: p.flow(im.elf.insns[a]) for a in free}
+        ends = {a for a, x in flow.items() if x[2] or any(im.start(n) != f for n in x[0])}
+        return e["bound"] if free & (set(latches) | ends) else f"max(1, {e['bound']}) - 1"
 
     def judged(self, im, image, h, latches, measured=True):
         """The loop entries that fit best, by latch or else by header.
@@ -1075,19 +1133,85 @@ class Tables:
                 f, n, text = e["limit"]
                 self.src.check(f, n, text)
 
+    def around(self, im, image, heads):
+        """{header: the one around it} where both belong to one loop of the source.
+
+        That is the same entry at the same place of the same inlined call. A back edge to
+        either then ends a round of that loop, so its bound holds for all of them together.
+        ipath.py looks at the nesting again and charges a header alone when it differs.
+        """
+        bodies, out = {}, {}
+        for h, latches in heads.items():
+            bodies[h] = im.body(h, latches)
+        for h, latches in heads.items():
+            e, = self.judged(im, image, h, latches)
+            outer = [x for x in heads if h in bodies[x] and x not in bodies[h]]
+            if outer:
+                x = min(outer, key=lambda x: len(bodies[x]))
+                same = self.judged(im, image, x, heads[x])[0] is e
+                if same and self.inlined(im, e, {h, *latches}) & self.inlined(im, e, {x, *heads[x]}):
+                    out[h] = x
+        return out
+
+    def inlined(self, im, e, addrs):
+        """The chains of calls through which the lines of e got to addrs."""
+        return {tuple(im.lines(a)[d + 1:]) for a in addrs for d, (_, f, n) in
+                enumerate(im.lines(a)) if f == e["file"] and n in e["_lines"]}
+
+    def counts(self):
+        """Rows for the instructions of a function that belong to the lines of an entry."""
+        for e in self.j.get("count", []):
+            self.evidence(e, f"count {e['in']}")
+            self.src.check(e["file"], e["lines"][0], e["text"])
+            im = self.images[e.get("elf", "kernel")]
+            f = self.symbol(im, e["in"])
+            body = im.within(f)
+            im.load_lines(body)
+            e["_at"] = [a for a in body if any(
+                g == e["file"] and n in e["lines"] for _, g, n in im.lines(a))]
+            if not e["_at"]:
+                self.fail(f"count {e['in']}: no instruction")
+            for a in e["_at"]:
+                self.rows.append(dict(
+                    elf=im.elf.name, address=f"{a:x}", bound=e["bound"], source=where(im, a),
+                    evidence_file="docs/wcet/loops.md", evidence_id=e["id"], status="Asserted",
+                    kind="count", symbol=im.name(a)))
+                self.scoped(e, f"count {e['in']}")
+
+    def scoped(self, e, what, bound=lambda on: on["bound"]):
+        """The last row again for each entry of `on`, with the bound of some paths."""
+        for on in e.get("on", []):
+            self.evidence(on, f"{what} on")
+            self.rows.append(dict(self.rows[-1], bound=bound(on), evidence_id=on["id"],
+                                  paths=",".join(on["paths"])))
+
     def loops(self):
         self.rows = []
         for image, heads in self.found.items():
             im = self.images[image]
+            shared = self.around(im, image, heads)
             for h in sorted(heads):
                 e, = self.judged(im, image, h, heads[h])
                 e["_heads"].append((image, h))
+                root = h
+                while root in shared:
+                    root = shared[root]
+                one = h in shared or h in shared.values()
                 self.rows.append(dict(
-                    elf=im.elf.name, address=f"{h:x}", bound=e["bound"],
+                    elf=im.elf.name, address=f"{h:x}",
+                    bound=e["bound"] if one else self.turned(im, e, h, heads[h]),
                     source=f"{e['file']}:{e['line']}",
                     evidence_file="{}:{}".format(*e["limit"][:2]) if "limit" in e
                     else "docs/wcet/loops.md",
-                    evidence_id=e["id"], status="Asserted", kind="loop", symbol=im.name(h)))
+                    evidence_id=e["id"], status="Asserted",
+                    kind="loop" if root == h else f"within:{root:x}", symbol=im.name(h)))
+                if "on" in e:  # a bound of its own for some paths
+                    if one:
+                        self.fail(f"loop {e['file']}:{e['line']}: `on` with several headers")
+                    at = im, h, heads[h]
+                    self.scoped(e, f"loop {e['file']}:{e['line']}", lambda on, e=e, at=at:
+                                self.turned(at[0], {**e, "bound": on["bound"]}, *at[1:]))
+        self.counts()
         for e in self.j.get("region", []):
             self.evidence(e, f"region {e['at']}")
             im = self.images[e.get("elf", "kernel")]
@@ -1096,6 +1220,15 @@ class Tables:
                 elf=im.elf.name, address=f"{a:x}", bound=e["bound"], source=where(im, a),
                 evidence_file="docs/wcet/loops.md", evidence_id=e["id"], status="Asserted",
                 kind="region", symbol=im.name(a)))
+        for e in self.j.get("total", []):
+            self.evidence(e, f"total {e['at']}")
+            im = self.images[e.get("elf", "kernel")]
+            a = e["_at"] = self.anchor(im, e["at"])
+            self.rows.append(dict(
+                elf=im.elf.name, address=f"{a:x}", bound=e["bound"], source=where(im, a),
+                evidence_file="docs/wcet/loops.md", evidence_id=e["id"], status="Asserted",
+                kind="total", symbol=im.name(a)))
+            self.scoped(e, f"total {e['at']}")
         for e in self.j["loop"]:
             if not e["_heads"]:
                 self.fail(f"loop {e['file']}:{e['line']}: on no path")
@@ -1142,7 +1275,7 @@ class Tables:
         for p in self.j["param"]:
             name, load = p["name"], p.get("load", "*")
             if p.get("unset"):
-                out.append((load, name, None, p["why"]))
+                out.append((load, name, None, p["why"], "-"))
                 continue
             if "config" in p:
                 m = re.search(rf"^{p['config']}=(\d+)$", config, re.M)
@@ -1161,22 +1294,29 @@ class Tables:
                 src = f"{f}:{first}-{last}"
             else:
                 v, src = p["value"], p["why"]
-                f, n, text = p["at"]
-                self.src.check(f, n, text)
-                src = f"{f}:{n}: {src}"
+                if "at" in p:
+                    f, n, text = p["at"]
+                    self.src.check(f, n, text)
+                    src = f"{f}:{n}: {src}"
+                elif not p.get("confirmed"):
+                    self.fail(f"param {name}: neither a source line nor confirmed")
+                if p.get("confirmed"):
+                    src = f"confirmed, docs/wcet/params-proposed.md; {src}"
             if v is None:
                 self.fail(f"param {name}: {src} has no value")
                 continue
             if "why" in p and not src.endswith(p["why"]):
                 src += f": {p['why']}"
             self.values[name] = v
-            out.append((load, name, v, src))
+            if "id" in p:
+                self.evidence(p, f"param {name}")
+            out.append((load, name, v, src, p.get("id", "-")))
         names = {p["name"] for p in self.j["param"]}
-        for e in self.j["loop"] + self.j.get("region", []):
+        for e in self.j["loop"] + self.j.get("region", []) + self.j.get("total", []):
             for w in set(re.findall(r"[A-Za-z_]\w*", str(e["bound"]))) - {"min", "max"} - names:
                 self.fail(f"{e.get('file', '')}:{e.get('line', e.get('at'))}: no parameter {w}")
         if not self.bad:  # ipath.py has to accept the expressions
-            for e in self.j["loop"] + self.j.get("region", []):
+            for e in self.j["loop"] + self.j.get("region", []) + self.j.get("total", []):
                 ipath.evaluate(str(e["bound"]), {**dict.fromkeys(names, 1), **self.values},
                                e.get("file", e.get("at")))
         return out
@@ -1305,13 +1445,34 @@ def document(g, params, ind):
       "A bound counts how often the back edges are taken.\n")
     w(table(("Loop", "n", "Bound", "What limits it", "ID"),
             [(f"`{e['file']}:{e['line']}`", len(e["_heads"]), f"`{e['bound']}`",
-              e["why"], e["id"]) for e in j["loop"]]))
+              e["why"], e["id"]) for e in j["loop"]] +
+            [(f"`{e['file']}:{e['line']}` on {', '.join(x['paths'])}", len(e["_heads"]),
+              f"`{x['bound']}`", x["why"], x["id"]) for e in j["loop"] for x in e.get("on", [])]))
     w("## Regions\n")
     w("A cycle with several entries has no single header. `ipath.py` charges the whole cycle "
       "as one piece; its docstring says why that covers every path.\n")
     w(table(("Region", "Bound", "What limits it", "ID"),
             [(f"`{g.images[e.get('elf', 'kernel')].name(e['_at'])}`", f"`{e['bound']}`",
               e["why"], e["id"]) for e in j.get("region", [])]))
+    w("## Totals\n")
+    w("How often a branch runs in one call of its function, over all loops around it. The cap "
+      "is read from the code by `ipath.py` (`Paths.cap`), which refuses a branch that does not "
+      "leave every loop.\n")
+    w(table(("Branch", "Bound", "What limits it", "ID"),
+            [(f"`{g.images[e.get('elf', 'kernel')].name(e['_at'])}`", f"`{e['bound']}`",
+              e["why"], e["id"]) for e in j.get("total", [])] +
+            [(f"`{g.images[e.get('elf', 'kernel')].name(e['_at'])}` on {', '.join(x['paths'])}",
+              f"`{x['bound']}`", x["why"], x["id"])
+             for e in j.get("total", []) for x in e.get("on", [])]))
+    w("## Counts\n")
+    w("How often each instruction of these lines runs in one call of the function, over all "
+      "loops around it. `ipath.py` does not read this from the code.\n")
+    w(table(("Function", "Lines", "n", "Bound", "What limits it", "ID"),
+            [(f"`{e['in']}`", f"`{e['file']}:{','.join(map(str, e['lines']))}`", len(e["_at"]),
+              f"`{e['bound']}`", e["why"], e["id"]) for e in j.get("count", [])] +
+            [(f"`{e['in']}` on {', '.join(x['paths'])}",
+              f"`{e['file']}:{','.join(map(str, e['lines']))}`", len(e["_at"]), f"`{x['bound']}`",
+              x["why"], x["id"]) for e in j.get("count", []) for x in e.get("on", [])]))
     w("## Indirect jumps\n")
     why = collections.defaultdict(list)
     for e in j["indirect"]:
@@ -1336,16 +1497,18 @@ def document(g, params, ind):
             [(i, cut[i], "; ".join(x)) for i, x in runs.items()]))
     w("## Assumptions\n")
     w("`E-` is enforced by the code but not proven, `A-` is enforced by nothing here. `Rows` "
-      "counts the rows of the loop, excluded-branch and indirect tables that carry the ID; "
-      "`-` is an assumption of the method, which every bound depends on.\n")
-    used = collections.Counter(i for x in g.rows + g.cut_rows + ind
+      "counts the rows of the loop, excluded-branch, indirect and parameter tables that carry "
+      "the ID; `-` is an assumption of the method, which every bound depends on.\n")
+    used = collections.Counter(i for x in g.rows + g.cut_rows + ind +
+                               [{"evidence_id": x[-1]} for x in params]
                                for i in x["evidence_id"].split(","))
     w(table(("ID", "Rows", "Statement", "Basis"),
             [(x["id"], used[x["id"]] or "-", x["statement"], x["basis"])
              for x in j["assumption"]]))
     w("## Parameters without a value\n")
-    w("Proposals: `params-proposed.md`.\n")
-    w(table(("Name", "Load", "Why"), [(f"`{n}`", x, s) for x, n, v, s in params if v is None]))
+    w("`ipath.py` stops when a row needs one of them. All others are in `params.tsv`, and "
+      "`params-proposed.md` says where they come from.\n")
+    w(table(("Name", "Load", "Why"), [(f"`{n}`", x, s) for x, n, v, s, _ in params if v is None]))
     w("## Coverage of the stages\n")
     rows = collections.Counter((x["path"], x["endpoint"], x["segment"]) for x in g.paths
                                if x["path"] != "irqoff" and not x["entry"].startswith("open:"))
@@ -1429,13 +1592,14 @@ def main():
     files = {
         "paths.tsv": tsv([made, "endpoint source: a part of a stage, checked, no bound"],
                          PATHS, g.paths),
-        "loops.tsv": tsv([made, "what each ID says: loops.md"], LOOPS, g.rows),
+        "loops.tsv": tsv([made, "what each ID says: loops.md"], LOOPS,
+                         [{"paths": "-", **x} for x in g.rows]),
         "excluded.tsv": tsv([made, "what each ID says: loops.md"], EXCLUDED, g.cut_rows),
         "indirect.tsv": tsv([made], INDIRECT, ind),
         "params.tsv": tsv([made, "no value, so ipath.py stops until it is decided:"] +
-                          [f"  {n} ({x}): {s}" for x, n, v, s in params if v is None], PARAMS,
-                          [dict(load=x, name=n, value=v, source=s)
-                           for x, n, v, s in params if v is not None]),
+                          [f"  {n} ({x}): {s}" for x, n, v, s, _ in params if v is None], PARAMS,
+                          [dict(load=x, name=n, value=v, source=s, evidence_id=i)
+                           for x, n, v, s, i in params if v is not None]),
         "loops.md": document(g, params, ind),
     }
     stale = []
