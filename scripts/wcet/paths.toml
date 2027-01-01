@@ -1,0 +1,1839 @@
+# RTMux is freely redistributable under the Apache License. See the file
+# "LICENSE" for information on usage and redistribution of this file.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# What a person judged for the path tables of task M; gen-tables.py turns it into
+# docs/wcet/*.tsv and loops.md. A key is a source line and the start of its text:
+# when the code moves, the script fails until the entry has been read again.
+# Nothing here is an address, a hash or a cycle count.
+
+[build]
+config = "R0"
+build = "+i"
+loads = "L0,L1,L2"
+intro = """
+Every status is `Asserted`: no Frama-C or CBMC run backs a row here. A bound is what the
+code enforces or an assumption says; the longest path, not the likely one, is charged.
+`irqoff` rows are holds of a kspinlock, from the instruction that turns interrupts off to
+the one after they are on again. Not covered by any row: the interrupts-off window of the
+trap handler itself, and raw `interrupt_disable` / `interrupt_lock` spans.
+"""
+
+[elf]
+kernel = "images/R0+i/kernel.elf"
+ipc-roundtrip = "obj/R0+i/tests/userland/rt-latency/ipc-roundtrip"
+libc = "obj/R0+i/lib/libc/libc.so"
+
+# Which lock class a lock expression belongs to: the kspinlock_init calls in
+# kernel/init/objects.c, kernel/sync/wait.c, kernel/time/timer-core.c,
+# kernel/ipc/{channel,connect}.c, kernel/sched/dispatch.c and the locks' own files.
+# The first match counts. MSG_COPY is missing: its functions are empty on one hart.
+[lock_class]
+call = 'kspinlock_lock|WHEEL_LOCK'
+helpers = ["kernel/include/lock.h", "arch/riscv/include/cpu-inline.h"]
+locks = [
+    ["thread_as_slock", "THREAD"],
+    ["alloc_slock", "MEMPART"],
+    ["(&as_slock", "MEMPART"],
+    ["roottask_stack_slock", "MEMPART"],
+    ["vec_slock", "PROCVEC"],
+    ["process_vector_slock", "PROCVEC"],
+    ["global_channel_slock", "PROCVEC"],
+    ["vthread_slock", "PROCVEC"],
+    ["chvec_lock", "PROCVEC"],
+    ["lookup_lock", "PROCVEC"],
+    ["(lock)", "(the caller's)"],
+    ["pa_slock", "PA"],
+    ["soul_slock", "SOUL"],
+    ["sync_pi_slock", "TURNSTILE_OWNER"],
+    ["cred_slock", "PROCESS"],
+    ["limits_slock", "PROCESS"],
+    ["trace_slock", "INTREVENT"],
+    ["intr_attach_slock", "INTREVENT"],
+    ["channel_gate_slock", "CHAN_GATE"],
+    ["prio_defer_slock", "PRIO_DEFER"],
+    ["ss_repl_slock", "SS_REPL"],
+    ["probe_lock", "DEBUG"],
+    ["thread_stop_slock", "STOP"],
+    ["timer_wheel_slock", "TIMER"],
+    ["WHEEL_LOCK", "TIMER"],
+    ["tip->lock", "TIMER"],
+    ["LOCAL_DPP->lock", "SCHED"],
+    ["dpp->lock", "SCHED"],
+    ["kspinlock_lock(l)", "SCHED"],       # sched_lock() in core/globals.h
+    ["chp->lock", "CHANNEL"],
+    ["ch.lock", "CHANNEL"],
+    ["service->lock", "CHANNEL"],
+    ["cop->lock", "CONNECT"],
+    ["master->lock", "CONNECT"],
+    ["(&a->lock", "TURNSTILE"],
+    ["(&b->lock", "TURNSTILE"],
+    ["(&c->lock", "TURNSTILE"],
+    ["(&ch->lock", "TURNSTILE"],
+]
+
+# ---- assumptions
+
+[[assumption]]
+id = "A-OUTERMOST"
+statement = "A hold is entered with interrupts on and ends at the first instruction that turns them on again. A hold inside another one is charged to the outer one."
+basis = "How `irqoff_open` and `irqoff_close` measure it (`kernel/include/lock.h:125-170`)."
+
+[[assumption]]
+id = "A-ONE-HART"
+statement = "One hart runs the kernel, and whoever holds a spinlock or writes a seqlock does not lose the hart before it is done. So no one else can hold or change what is waited for, and the wait takes no turn."
+basis = "`CONFIG_PROCESSORS_MAX=1`; kspinlocks turn interrupts off. That every ticket, capability and seqlock holder runs to the end undisturbed was read, not proven."
+
+[[assumption]]
+id = "A-HARTS"
+statement = "The system page counts `num_processors` harts, as many as the kernel is built for."
+basis = "`init_smp` takes the number from the board (`kernel/startup/smp.c:16-19`); only the configuration says 1."
+
+[[assumption]]
+id = "A-LRSC"
+statement = "With interrupts off on one hart an `sc` after its `lr` succeeds and a compare-and-swap sees no other writer, so neither is repeated."
+basis = "The ISA promises success in the end, not at the first try. The C906 has to confirm this."
+
+[[assumption]]
+id = "A-UNCOUNTED"
+statement = "The loop runs only in what `crash_halt` calls, and `crash_halt` does not return. `ipath.py` asks for a bound all the same; 0 stands for it."
+basis = "`gen-tables.py` checks that the cost of no path changes with the bound."
+
+[[assumption]]
+id = "A-THREADS"
+statement = "No list of threads (one ready level, the waiters of a sync chain, its turnstiles, the deferred priorities, the receivers of a channel) is longer than `threads`."
+basis = "A thread is on such a list at most once, and a turnstile needs a thread that waits. The kernel enforces no limit on threads."
+
+[[assumption]]
+id = "A-TIMERS"
+statement = "No slot of a timer queue holds more than `timers_armed` timers."
+basis = "All armed timers may share a slot. The kernel enforces no limit on timers."
+
+[[assumption]]
+id = "A-CLOCKPERIOD"
+statement = "There are two timer queues of four slots each."
+basis = "`timer_init` makes them; only a change of the clock period adds one, and no fixture changes it."
+
+[[assumption]]
+id = "A-NO-SPORADIC"
+statement = "No thread is SCHED_SPORADIC, so the replenishment list is empty."
+basis = "Both fixtures ask for SCHED_FIFO (`rt-record.h:92`, `ipc-roundtrip.c:126`) and roottask for SCHED_RR; the loader sets another policy only when a spawn asks for it."
+
+[[assumption]]
+id = "A-BLOCKS"
+statement = "Physical memory has `pa_blocks` sysram blocks."
+basis = "Fixed at boot by the device tree; the number for the board has not been read."
+
+[[assumption]]
+id = "E-CONST"
+statement = "The loop statement itself stops at a compile-time constant or at the width of a register."
+basis = "The cited source line."
+
+[[assumption]]
+id = "E-VECTOR"
+statement = "A vector has at most `VECTOR_MAX` entries."
+basis = "`vector_grow` refuses a larger index (`kernel/object/vector.c`)."
+
+[[assumption]]
+id = "E-PRIL"
+statement = "A `pril` list is linked by occupied level, and a level is a priority with or without the head flag, so there are at most `2 * NUM_PRI`."
+basis = "`PRIL_PRIORITY` (`kernel/core/misc.c:74`) and the analysis model of the task."
+
+[[assumption]]
+id = "E-CAPS"
+statement = "A capability table has `RTMUX_PROCESS_ENDPOINT_CAP_SLOTS` slots."
+basis = "Every `rtmux_cap_table_init` call passes that array and its size."
+
+[[assumption]]
+id = "E-GATE"
+statement = "A gate record holds at most `GLOBAL_CHANNEL_GATE_HOLDERS` processes."
+basis = "`gate_holder_add_locked` sets `gate_overflow` instead of adding one more."
+
+[[assumption]]
+id = "E-ATTACH"
+statement = "An interrupt level has at most `INTR_LEVEL_ATTACH_MAX` attachments."
+basis = "`interrupt_level_admit` refuses the next one."
+
+[[assumption]]
+id = "E-CEILING"
+statement = "A thread records at most `HELD_CEILING_MAX` held ceilings."
+basis = "The array has that size, and the push saturates."
+
+[[assumption]]
+id = "E-INTRINFO"
+statement = "The mask and unmask callbacks are those of the two controllers that `init_intrinfo` enters, the timer and the PLIC."
+basis = "`kernel/startup/init-intrinfo.c:108-121`; nothing else writes the fields."
+
+[[assumption]]
+id = "E-SWITCH"
+statement = "A switch jumps to an entry of its own jump table."
+basis = "GCC checks the range before the jump; the entries are read from the ELF."
+
+# ---- parameters
+
+[[param]]
+name = "num_processors"
+config = "CONFIG_PROCESSORS_MAX"
+
+[[param]]
+name = "NUM_PRI"
+define = ["kernel/include/macros.h", "NUM_PRI"]
+
+[[param]]
+name = "VECTOR_MAX"
+define = ["kernel/include/core/macros.h", "VECTOR_MAX"]
+
+[[param]]
+name = "CAP_SLOTS"
+define = ["kernel/include/objects.h", "RTMUX_PROCESS_ENDPOINT_CAP_SLOTS"]
+
+[[param]]
+name = "GATE_HOLDERS"
+define = ["kernel/include/channel-gate.h", "GLOBAL_CHANNEL_GATE_HOLDERS"]
+
+[[param]]
+name = "INTR_LEVEL_ATTACH_MAX"
+define = ["kernel/include/core/macros.h", "INTR_LEVEL_ATTACH_MAX"]
+
+[[param]]
+name = "HELD_CEILING_MAX"
+define = ["kernel/include/macros.h", "HELD_CEILING_MAX"]
+
+[[param]]
+name = "PA_FREE_QUEUES"
+define = ["servers/roottask/mem/pa.h", "PA_FREE_QUEUES"]
+
+[[param]]
+name = "PA_LARGEST_RUN_VISITS"
+define = ["kernel/ext/pa.c", "PA_LARGEST_RUN_VISITS"]
+
+[[param]]
+name = "KSTAT_SOUL_COUNT"
+count = ["kernel/include/private/kstats.h", 20, 37, '^    X\(']
+
+[[param]]
+name = "timer_queues"
+value = 2
+at = ["kernel/time/timer-core.c", 704, "mon_timers = new_queue(4, 0);"]
+why = "mon_timers and tod_timers (A-CLOCKPERIOD)"
+
+[[param]]
+name = "timer_slots"
+value = 4
+at = ["kernel/time/timer-core.c", 704, "mon_timers = new_queue(4, 0);"]
+why = "first argument (A-CLOCKPERIOD)"
+
+[[param]]
+name = "sporadic_threads"
+value = 0
+at = ["tests/userland/rt-latency/rt-record.h", 92, "if (__sched_set(0, 0, SCHED_FIFO"]
+why = "the fixtures use SCHED_FIFO only (A-NO-SPORADIC)"
+
+[[param]]
+name = "threads"
+unset = true
+why = "most threads under this load; the kernel has no limit and no one has fixed one"
+
+[[param]]
+name = "timers_armed"
+unset = true
+why = "most armed timers; at least roottask's 5 s heartbeat, no limit in the kernel"
+
+[[param]]
+name = "pa_blocks"
+unset = true
+why = "sysram blocks of the board; pa_init prints the number at boot"
+
+[[param]]
+name = "horizon"
+unset = true
+why = "the analysis horizon in cycles; a choice of the task owner"
+
+[[param]]
+name = "send_queue"
+unset = true
+why = "most entries on one send queue; no bound here uses it yet (the msg and notification paths are blocked). L2 keeps 256 queued, others can add to it"
+
+[[param]]
+name = "irq.timer.*"
+unset = true
+why = "the 1 ms tick (CONFIG_TIMER_HZ=1000): spacing needs the CPU clock in cycles, cost needs a path of clock_handler, which ipath.py cannot resolve"
+
+[[param]]
+name = "irq.gpio.*"
+unset = true
+why = "other edges than the measured one: none in the fixture, to be confirmed with the harness"
+
+# ---- holds: one endpoint a lock class
+
+[[hold]]
+class = "CHANNEL"
+function = "store_dispatch_priority"
+file = "kernel/sched/dispatch.c"
+line = 629
+text = 'kspinlock_lock(&chp->lock);'
+
+[[hold]]
+class = "CHANNEL"
+function = "ksys_msg_replyv"
+file = "kernel/ipc/fastmsg.c"
+line = 3469
+text = 'kspinlock_lock(&chp->lock);'
+
+[[hold]]
+class = "CHANNEL"
+function = "ksys_msg_replyv"
+file = "kernel/ipc/fastmsg.c"
+line = 3501
+text = 'kspinlock_lock(&chp->lock);'
+
+[[hold]]
+class = "CHANNEL"
+function = "reply_client_lock"
+file = "kernel/ipc/message-core.c"
+line = 931
+text = 'kspinlock_lock(&chp->lock);'
+
+[[hold]]
+class = "CHAN_GATE"
+function = "global_channel_gate_open"
+file = "kernel/ipc/channel-gate.c"
+line = 69
+text = 'kspinlock_lock(&channel_gate_slock);'
+
+[[hold]]
+class = "CHAN_GATE"
+function = "global_channel_gate_transferred"
+file = "kernel/ipc/channel-gate.c"
+line = 96
+text = 'kspinlock_lock(&channel_gate_slock);'
+
+[[hold]]
+class = "CHAN_GATE"
+function = "global_channel_revoke_gates"
+file = "kernel/ipc/channel-gate.c"
+line = 123
+text = 'kspinlock_lock(&channel_gate_slock);'
+
+[[hold]]
+class = "CONNECT"
+function = "connect_alias_chain"
+file = "kernel/ipc/connect-core.c"
+line = 16
+text = 'kspinlock_lock(&master->lock);'
+
+[[hold]]
+class = "CONNECT"
+function = "connect_client_drop"
+file = "kernel/ipc/connect-core.c"
+line = 30
+text = 'kspinlock_lock(&master->lock);'
+
+[[hold]]
+class = "CONNECT"
+function = "connect_detach"
+file = "kernel/ipc/connect-core.c"
+line = 30
+text = 'kspinlock_lock(&master->lock);'
+
+[[hold]]
+class = "DEBUG"
+function = "lock_probe"
+file = "kernel/core/lock-probe.c"
+line = 35
+text = 'kspinlock_lock(&probe_lock);'
+
+[[hold]]
+class = "INTREVENT"
+function = "interrupt_attach_check"
+file = "kernel/irq/core.c"
+line = 232
+text = 'kspinlock_lock(&intr_attach_slock);'
+
+[[hold]]
+class = "INTREVENT"
+function = "interrupt_query_snapshot"
+file = "kernel/irq/core.c"
+line = 616
+text = 'kspinlock_lock(&intr_attach_slock);'
+
+[[hold]]
+class = "INTREVENT"
+function = "interrupt_mask_kcall.part.0"
+file = "kernel/irq/interrupt.c"
+line = 223
+text = 'kspinlock_lock(&intr_attach_slock);'
+
+[[hold]]
+class = "MEMPART"
+function = "sync_resolve_key"
+file = "kernel/sync/wait.c"
+line = 90
+text = 'kspinlock_lock(&as_slock);'
+
+[[hold]]
+class = "MEMPART"
+function = "ext_vaddrinfo"
+file = "kernel/ext/vaddrinfo.c"
+line = 52
+text = 'kspinlock_lock(&as_slock);'
+
+[[hold]]
+class = "MEMPART"
+function = "ksys_manipulate"
+file = "kernel/ext/manipulate.c"
+line = 341
+text = 'kspinlock_lock(&as_slock);'
+
+[[hold]]
+class = "MEMPART"
+function = "mm_mcreate"
+file = "kernel/mm/mcreate.c"
+line = 44
+text = 'kspinlock_lock(&as_slock);'
+
+[[hold]]
+class = "PA"
+function = "kext_pa_free_info"
+file = "kernel/ext/pa.c"
+line = 1249
+text = 'kspinlock_lock(&pa_slock);'
+
+[[hold]]
+class = "PA"
+function = "kext_pa_get_sizes"
+file = "kernel/ext/pa.c"
+line = 1447
+text = 'kspinlock_lock(&pa_slock);'
+
+[[hold]]
+class = "PA"
+function = "pa_alloc_given"
+file = "kernel/ext/pa.c"
+line = 960
+text = 'kspinlock_lock(&pa_slock);'
+
+[[hold]]
+class = "PRIO_DEFER"
+function = "thread_prio_defer_settle"
+file = "kernel/thread/prio-defer.c"
+line = 58
+text = 'flags = kspinlock_lock_irqsave(&prio_defer_slock);'
+
+[[hold]]
+class = "PRIO_DEFER"
+function = "thread_prio_defer_cancel"
+file = "kernel/thread/prio-defer.c"
+line = 101
+text = 'unsigned long flags = kspinlock_lock_irqsave(&prio_defer_slock);'
+
+[[hold]]
+class = "PROCESS"
+function = "kext_process_exec"
+file = "kernel/ext/process.c"
+line = 1072
+text = 'kspinlock_lock(&cred_slock);'
+
+[[hold]]
+class = "PROCVEC"
+function = "chancon_release"
+file = "kernel/ipc/channel.c"
+line = 307
+text = 'kspinlock_lock(&prp->vec_slock);'
+
+[[hold]]
+class = "PROCVEC"
+function = "thread_destroy"
+file = "kernel/thread/lifecycle.c"
+line = 1819
+text = 'kspinlock_lock(&prp->vec_slock);'
+
+[[hold]]
+class = "PROCVEC"
+function = "lookup_connect"
+file = "kernel/include/core/globals.h"
+line = 279
+text = 'kspinlock_lock(&prp->vec_slock);'
+
+[[hold]]
+class = "PROCVEC"
+function = "lookup_connect"
+file = "kernel/include/core/globals.h"
+line = 296
+text = 'kspinlock_lock(&prp->vec_slock);'
+
+[[hold]]
+class = "PROCVEC"
+function = "kext_proc_wait_finalize"
+file = "kernel/ext/query.c"
+line = 585
+text = 'kspinlock_lock(&prp->vec_slock);'
+
+[[hold]]
+class = "SCHED"
+function = "idle_pick_thread"
+file = "kernel/core/idle.c"
+line = 113
+text = 'sie = kspinlock_lock_irqsave(&LOCAL_DPP->lock);'
+
+[[hold]]
+class = "SCHED"
+function = "idle_pick_thread"
+file = "kernel/core/idle.c"
+line = 144
+text = 'sie = kspinlock_lock_irqsave(&dpp->lock);'
+
+[[hold]]
+class = "SCHED"
+function = "idle_pick_thread"
+file = "kernel/core/idle.c"
+line = 181
+text = 'sie = kspinlock_lock_irqsave(&LOCAL_DPP->lock);'
+
+[[hold]]
+class = "SCHED"
+function = "idle_claim"
+file = "arch/riscv/cpu-misc.c"
+line = 357
+text = 'unsigned long sie = kspinlock_lock_irqsave(&LOCAL_DPP->lock);'
+
+[[hold]]
+class = "SOUL"
+function = "object_unreserve"
+file = "kernel/object/core.c"
+line = 212
+text = 'unsigned long iflags = kspinlock_lock_irqsave(&soul_slock);'
+
+[[hold]]
+class = "SOUL"
+function = "object_grow"
+file = "kernel/object/core.c"
+line = 416
+text = 'unsigned long iflags = kspinlock_lock_irqsave(&soul_slock);'
+
+[[hold]]
+class = "SOUL"
+function = "kext_soul_stats"
+file = "kernel/ext/query.c"
+line = 231
+text = 'iflags = kspinlock_lock_irqsave(&soul_slock);'
+
+[[hold]]
+class = "SS_REPL"
+function = "ss_repl_remove"
+file = "kernel/sched/dispatch.c"
+line = 874
+text = 'sie = kspinlock_lock_irqsave(&ss_repl_slock);'
+
+[[hold]]
+class = "STOP"
+function = "thread_stop_request"
+file = "kernel/sched/dispatch.c"
+line = 3550
+text = 'kspinlock_lock(&thread_stop_slock);'
+
+[[hold]]
+class = "STOP"
+function = "stop_one_thread"
+file = "kernel/sched/dispatch.c"
+line = 3550
+text = 'kspinlock_lock(&thread_stop_slock);'
+
+[[hold]]
+class = "THREAD"
+function = "thread_as_reopen_borrowers"
+file = "kernel/thread/lifecycle.c"
+line = 761
+text = 'kspinlock_lock(&thread_as_slock);'
+
+[[hold]]
+class = "TIMER"
+function = "timer_thread_has_targets"
+file = "kernel/time/timer-core.c"
+line = 944
+text = 'WHEEL_LOCK();'
+
+[[hold]]
+class = "TIMER"
+function = "timer_deactivate"
+file = "kernel/time/timer-core.c"
+line = 1001
+text = 'WHEEL_LOCK();'
+
+[[hold]]
+class = "TIMER"
+function = "timer_snapshot"
+file = "kernel/time/timer-core.c"
+line = 1019
+text = 'WHEEL_LOCK();'
+
+[[hold]]
+class = "TIMER"
+function = "timer_next"
+file = "kernel/time/timer-core.c"
+line = 1121
+text = 'WHEEL_LOCK();'
+
+[[hold]]
+class = "TURNSTILE"
+function = "prio_apply"
+file = "kernel/sync/wait.c"
+line = 1014
+text = 'kspinlock_lock(&c->lock);'
+
+[[hold]]
+class = "TURNSTILE"
+function = "ksys_sync_mutex_lock"
+file = "kernel/sync/wait.c"
+line = 1992
+text = 'kspinlock_lock(&c->lock);'
+
+[[hold]]
+class = "TURNSTILE_OWNER"
+function = "prio_apply"
+file = "kernel/sync/wait.c"
+line = 1021
+text = 'kspinlock_lock(&sync_pi_slock);'
+
+[[hold]]
+class = "TURNSTILE_OWNER"
+function = "ksys_sync_mutex_lock"
+file = "kernel/sync/wait.c"
+line = 697
+text = 'kspinlock_lock(&sync_pi_slock);'
+
+[[hold]]
+class = "TURNSTILE_OWNER"
+function = "sync_turnstile_owner_pin"
+file = "kernel/sync/wait.c"
+line = 784
+text = 'kspinlock_lock(&sync_pi_slock);'
+
+[[hold]]
+class = "TURNSTILE_OWNER"
+function = "sync_turnstile_update_max_locked"
+file = "kernel/sync/wait.c"
+line = 804
+text = 'kspinlock_lock(&sync_pi_slock);'
+
+[[hold]]
+class = "TURNSTILE_OWNER"
+function = "sync_ceiling_pop"
+file = "kernel/sync/wait.c"
+line = 1285
+text = 'kspinlock_lock(&sync_pi_slock);'
+
+# ---- parts of the M2 and M4 stages that ipath.py resolves; none is a stage
+
+[[part]]
+path = "ist"
+segment = "entry-user"
+load = "L0,L1"
+irq = "off"
+elf = "kernel"
+entry = "__strap_entry>beq#1+"
+exit = "__strap_entry>jalr#1"
+file = "arch/riscv/trap.S"
+line = 20
+text = '__strap_entry:'
+
+[[part]]
+path = "chan"
+segment = "entry-kernel"
+load = "L0,L1,L2"
+irq = "off"
+elf = "kernel"
+entry = "__strap_entry>jalr#2+"
+exit = "__strap_entry>jalr#3"
+file = "arch/riscv/trap.S"
+line = 91
+text = '.Lsmode_save:'
+
+[[part]]
+path = "ist"
+segment = "claim-plic"
+load = "L0,L1"
+irq = "off"
+elf = "kernel"
+entry = "plic_claim"
+exit = "ret"
+file = "arch/riscv/plic.c"
+line = 85
+text = 'int plic_claim(void)'
+
+[[part]]
+path = "ist"
+segment = "claim-mask"
+load = "L0,L1"
+irq = "off"
+elf = "kernel"
+entry = "interrupt_mask_claim"
+exit = "ret"
+file = "kernel/irq/core.c"
+line = 698
+text = 'interrupt_t *rdecl interrupt_mask_claim(unsigned level, int irq)'
+
+[[part]]
+path = "ist"
+segment = "claim-stamp"
+load = "L0,L1"
+irq = "off"
+elf = "kernel"
+entry = "irq_stamp_claim"
+exit = "ret"
+file = "kernel/irq/stamp.c"
+line = 43
+text = 'void irq_stamp_claim(unsigned cpu, uint64_t entry)'
+
+[[part]]
+path = "chan"
+segment = "event-stamp"
+load = "L0,L1,L2"
+irq = "off"
+elf = "kernel"
+entry = "irq_stamp_event"
+exit = "ret"
+file = "kernel/irq/stamp.c"
+line = 61
+text = 'void irq_stamp_event(unsigned cpu)'
+
+[[part]]
+path = "ist"
+segment = "dispatch-select"
+load = "L0,L1"
+irq = "off"
+elf = "kernel"
+entry = "select_thread_default"
+exit = "ret"
+file = "kernel/sched/dispatch.c"
+line = 242
+text = 'static thread_t *rdecl select_thread_default(int cpu, int prio)'
+
+[[part]]
+path = "ist"
+segment = "dispatch-as"
+load = "L0,L1"
+irq = "off"
+elf = "kernel"
+entry = "as_switch"
+exit = "ret"
+file = "arch/riscv/as.c"
+line = 16
+text = 'void as_switch(process_t *actprp, process_t **pactprp)'
+
+[[part]]
+path = "M4"
+segment = "send-plt"
+load = "L0,L1"
+irq = "on"
+elf = "ipc-roundtrip"
+entry = "msg_send@plt"
+exit = "msg_send@plt>jalr#1"
+file = "tests/userland/rt-latency/ipc-roundtrip.c"
+line = 1980
+text = 'rc = msg_send(coid, req, sizeof req, rep, sizeof rep);'
+
+[[part]]
+path = "M4"
+segment = "send-stub"
+load = "L0,L1"
+irq = "on"
+elf = "libc"
+entry = "msg_send"
+exit = "msg_send>ecall#1"
+file = "lib/libc/riscv/syscalls.c"
+line = 294
+text = 'WEAK int msg_send(int coid,'
+
+[[part]]
+path = "M4"
+segment = "reply-plt"
+load = "L0,L1"
+irq = "on"
+elf = "ipc-roundtrip"
+entry = "msg_reply@plt"
+exit = "msg_reply@plt>jalr#1"
+file = "tests/userland/rt-latency/ipc-roundtrip.c"
+line = 186
+text = 'if (msg_reply(rcvid, 0, buf, (int) len) == -1) {'
+
+[[part]]
+path = "M4"
+segment = "reply-stub"
+load = "L0,L1"
+irq = "on"
+elf = "libc"
+entry = "msg_reply"
+exit = "msg_reply>ecall#1"
+file = "lib/libc/riscv/syscalls.c"
+line = 352
+text = 'WEAK int msg_reply(int rcvid, int status, const void *msg, int bytes)'
+
+[[part]]
+path = "M4"
+segment = "request-lookup"
+load = "L0,L1"
+irq = "on"
+elf = "kernel"
+entry = "lookup_connect"
+exit = "ret"
+file = "kernel/object/lookup.c"
+line = 44
+text = 'connect_t *rdecl lookup_connect(uint64_t coid)'
+
+[[part]]
+path = "M4"
+segment = "receive-candidate"
+load = "L0,L1"
+irq = "off"
+elf = "kernel"
+entry = "receive_candidate"
+exit = "ret"
+file = "kernel/ipc/fastmsg.c"
+line = 480
+text = 'static thread_t *receive_candidate(channel_t *chp, int notification_only)'
+
+# ---- functions on a stage in which ipath.py stops
+
+[[blocked]]
+path = "ist, chan"
+endpoint = "trap"
+symbol = "strap_handler_c"
+
+[[blocked]]
+path = "ist"
+endpoint = "service"
+symbol = "interrupt_ist_wake"
+
+[[blocked]]
+path = "ist"
+endpoint = "service"
+symbol = "resched_default"
+
+[[blocked]]
+path = "ist"
+endpoint = "service"
+symbol = "kernel_exit"
+
+[[blocked]]
+path = "ist"
+endpoint = "wake"
+symbol = "ksys_sync_sem_post"
+
+[[blocked]]
+path = "ist"
+endpoint = "wake"
+symbol = "ksys_sync_sem_wait"
+
+[[blocked]]
+path = "ist"
+endpoint = "wake"
+symbol = "ready_default"
+
+[[blocked]]
+path = "chan"
+endpoint = "service"
+symbol = "sigevent_deliver_inline"
+
+[[blocked]]
+path = "chan"
+endpoint = "service"
+symbol = "notification_deliver"
+
+[[blocked]]
+path = "chan"
+endpoint = "wake"
+symbol = "block_and_ready_default"
+
+[[blocked]]
+path = "chan"
+endpoint = "wake"
+symbol = "ksys_msg_receivev"
+
+[[blocked]]
+path = "M4"
+endpoint = "rt"
+symbol = "ksys_msg_sendv"
+
+[[blocked]]
+path = "M4"
+endpoint = "rt"
+symbol = "ksys_msg_receivev"
+
+[[blocked]]
+path = "M4"
+endpoint = "rt"
+symbol = "ksys_msg_replyv"
+
+[[blocked]]
+path = "M4"
+endpoint = "rt"
+symbol = "block_and_ready_default"
+
+[[blocked]]
+path = "M4"
+endpoint = "rt"
+symbol = "xfermsg_bounded"
+
+[[blocked]]
+path = "M4"
+endpoint = "rt"
+symbol = "kernel_exit"
+
+[[blocked]]
+path = "timer interrupt"
+endpoint = "trap, wake, rt"
+symbol = "clock_handler"
+
+[[blocked]]
+path = "M4"
+endpoint = "rt"
+symbol = "msg_send"
+elf = "libc"
+
+# ---- indirect jumps
+
+[[indirect]]
+function = "interrupt_mask"
+file = "kernel/irq/core.c"
+line = 679
+text = '(void) ilp->info->mask(_syspage_ptr, (int) (level - ilp->level_base));'
+targets = ["riscv_timer_mask", "riscv_plic_mask"]
+id = "E-INTRINFO"
+why = "the callbacks `init_intrinfo` enters"
+
+[[indirect]]
+function = "interrupt_mask_claim"
+file = "kernel/irq/core.c"
+line = 679
+text = '(void) ilp->info->mask(_syspage_ptr, (int) (level - ilp->level_base));'
+targets = ["riscv_timer_mask", "riscv_plic_mask"]
+id = "E-INTRINFO"
+why = "the callbacks `init_intrinfo` enters"
+
+[[indirect]]
+function = "interrupt_unmask_count"
+file = "kernel/irq/core.c"
+line = 754
+text = '(void) ilp->info->unmask(_syspage_ptr, (int) (level - ilp->level_base));'
+targets = ["riscv_timer_unmask", "riscv_plic_unmask"]
+id = "E-INTRINFO"
+why = "the callbacks `init_intrinfo` enters"
+
+[[indirect]]
+function = "kvsnprintf"
+file = "kernel/printk/kprintf.c"
+line = 167
+text = 'switch (*++fmt) {'
+table = true
+id = "E-SWITCH"
+why = "the conversion characters of `kvsnprintf`"
+
+# ---- loops
+
+[[loop]]
+file = "arch/riscv/include/ticket-lock.h"
+line = 15
+text = 'while ((unsigned short) __atomic_load_n(&spin->value, __ATOMIC_RELAXED) != ticket)'
+bound = "0"
+id = "A-ONE-HART"
+why = "waiting for the ticket: nobody else holds the lock"
+inlined = true
+
+[[loop]]
+file = "kernel/core/globals.c"
+line = 129
+text = 'while (v > 1) {'
+bound = "63"
+id = "E-CONST"
+why = "floor(log2) of a 64-bit number by shifting"
+
+[[loop]]
+file = "kernel/core/idle.c"
+line = 115
+text = 'for (int pri = NUM_PRI - 1; pri >= 0; pri--) {'
+bound = "NUM_PRI"
+id = "E-CONST"
+why = "one turn a priority"
+
+[[loop]]
+file = "kernel/core/idle.c"
+line = 118
+text = 'for (thp = DISPATCH_THP(dpp, pri); thp;'
+bound = "threads"
+id = "A-THREADS"
+why = "the ready threads of one priority"
+
+[[loop]]
+file = "kernel/core/idle.c"
+line = 133
+text = 'for (int outer = 0; outer < (int) num_processors; outer++) {'
+bound = "num_processors"
+id = "A-HARTS"
+why = "one turn a hart; the own one is skipped"
+headers = 3
+at = [144]
+
+[[loop]]
+file = "kernel/core/idle.c"
+line = 152
+text = 'for (int pri = NUM_PRI - 1; pri >= 0; pri--) {'
+bound = "NUM_PRI"
+id = "E-CONST"
+why = "one turn a priority of another hart's queue"
+
+[[loop]]
+file = "kernel/core/idle.c"
+line = 155
+text = 'for (thp = DISPATCH_THP(dpp, pri); thp;'
+bound = "threads"
+id = "A-THREADS"
+why = "the ready threads of one priority of another hart's queue"
+
+[[loop]]
+file = "kernel/core/idle.c"
+line = 190
+text = 'for (unsigned t = 0; t < nslots; t++) {'
+bound = "VECTOR_MAX"
+id = "E-VECTOR"
+why = "the slots of the kernel's thread vector"
+
+[[loop]]
+file = "kernel/core/misc.c"
+line = 228
+text = 'for (;;) {'
+bound = "2 * NUM_PRI"
+id = "E-PRIL"
+why = "pril_add: one turn an occupied level"
+at = [230, 238]
+
+[[loop]]
+file = "kernel/core/misc.c"
+line = 277
+text = 'for (;;) {'
+bound = "2 * NUM_PRI"
+id = "E-PRIL"
+why = "pril_rem: one turn an occupied level"
+at = [279, 282]
+
+[[loop]]
+file = "kernel/object/vector.c"
+line = 125
+text = 'while (id < vec->nentries) {'
+bound = "VECTOR_MAX"
+id = "E-VECTOR"
+why = "the slots after the id asked for"
+
+[[loop]]
+file = "kernel/object/vector.c"
+line = 368
+text = 'while (!VEC_IS_FREE(*vecp)) {'
+bound = "VECTOR_MAX"
+id = "E-VECTOR"
+why = "the used slots before the one removed"
+
+[[loop]]
+file = "kernel/cap/table.c"
+line = 41
+text = 'while (atomic_load_explicit(&lock->owner, memory_order_acquire) != ticket)'
+bound = "0"
+id = "A-ONE-HART"
+why = "waiting for the ticket of the capability table"
+inlined = true
+
+[[loop]]
+file = "kernel/cap/table.c"
+line = 281
+text = 'for (i = 1; i < table->nslots; i++) {'
+bound = "CAP_SLOTS"
+id = "E-CAPS"
+why = "the slots of one table"
+
+[[loop]]
+file = "kernel/cap/table.c"
+line = 884
+text = 'for (i = 1; i < table->nslots; i++) {'
+bound = "CAP_SLOTS"
+id = "E-CAPS"
+why = "the slots of one table"
+
+[[loop]]
+file = "kernel/ipc/channel-gate.c"
+line = 41
+text = 'for (i = 0; i < n; i++) {'
+bound = "GATE_HOLDERS"
+id = "E-GATE"
+why = "the recorded holders"
+
+[[loop]]
+file = "kernel/ipc/channel-gate.c"
+line = 48
+text = 'for (i = 0; i < n; i++) {'
+bound = "GATE_HOLDERS"
+id = "E-GATE"
+why = "the recorded holders"
+
+[[loop]]
+file = "kernel/ipc/channel-gate.c"
+line = 127
+text = 'for (i = 0; i < n; i++)'
+bound = "GATE_HOLDERS"
+id = "E-GATE"
+why = "the recorded holders"
+
+[[loop]]
+file = "kernel/ipc/fastmsg.c"
+line = 484
+text = 'while (thp) {'
+bound = "threads"
+id = "A-THREADS"
+why = "the receivers waiting on the channel"
+
+[[loop]]
+file = "kernel/include/thread-prio.h"
+line = 323
+text = 'while (pend_loan_chid(old) == chid &&'
+bound = "0"
+id = "A-LRSC"
+why = "a compare-and-swap of the pending loan"
+headers = 2
+
+[[loop]]
+file = "kernel/thread/lifecycle.c"
+line = 604
+text = 'for (;;) {'
+bound = "0"
+id = "A-LRSC"
+why = "a compare-and-swap of the pin count"
+headers = 2
+at = [607]
+
+[[loop]]
+file = "kernel/thread/prio-defer.c"
+line = 110
+text = 'for (pp = &prio_defer_head[cpu - 1]; *pp;'
+bound = "threads"
+id = "A-THREADS"
+why = "the servers whose priority is deferred on this hart"
+
+[[loop]]
+file = "kernel/sync/wait.c"
+line = 155
+text = 'for (turnstile_t *ts = c->turnstiles; ts; ts = ts->next) {'
+bound = "threads"
+id = "A-THREADS"
+why = "the turnstiles of one chain"
+
+[[loop]]
+file = "kernel/sync/wait.c"
+line = 795
+text = 'for (thread_t *cur = c->head; cur; cur = cur->next.thread) {'
+bound = "threads"
+id = "A-THREADS"
+why = "the waiters of one chain"
+
+[[loop]]
+file = "kernel/sync/wait.c"
+line = 799
+text = 'for (thread_t *cur = ts->bound; cur; cur = cur->ts_bound_next) {'
+bound = "threads"
+id = "A-THREADS"
+why = "the waiters bound to one turnstile"
+
+[[loop]]
+file = "kernel/sync/wait.c"
+line = 964
+text = 'while (cur) {'
+bound = "threads"
+id = "A-THREADS"
+why = "the waiters of one chain"
+headers = 2
+at = [965]
+
+[[loop]]
+file = "kernel/sync/wait.c"
+line = 1062
+text = 'for (thread_t *cur = c->head; cur; cur = cur->next.thread) {'
+bound = "threads"
+id = "A-THREADS"
+why = "the waiters of one chain"
+
+[[loop]]
+file = "kernel/sync/wait.c"
+line = 1302
+text = 'for (unsigned i = 0; i < n; i++) {'
+bound = "HELD_CEILING_MAX"
+id = "E-CEILING"
+why = "the held ceilings"
+
+[[loop]]
+file = "kernel/sync/wait.c"
+line = 1327
+text = 'for (unsigned i = 0; i < n; i++) {'
+bound = "HELD_CEILING_MAX"
+id = "E-CEILING"
+why = "the held ceilings"
+
+[[loop]]
+file = "kernel/sched/dispatch.c"
+line = 876
+text = 'while ((ssrepl = *pssrepl)) {'
+bound = "sporadic_threads"
+id = "A-NO-SPORADIC"
+why = "one replenishment a sporadic thread; without NDEBUG the walk does not stop at the match"
+
+[[loop]]
+file = "kernel/irq/core.c"
+line = 141
+text = 'while ((itp = *owner)) {'
+bound = "INTR_LEVEL_ATTACH_MAX"
+id = "E-ATTACH"
+why = "the attachments of one level"
+
+[[loop]]
+file = "kernel/security/cred.c"
+line = 18
+text = 'for (vec = &prp->fdcons;;) {'
+bound = "1"
+id = "E-CONST"
+why = "two vectors: fdcons, then chancons"
+at = [32]
+
+[[loop]]
+file = "kernel/security/cred.c"
+line = 19
+text = 'for (i = 0; i < vec->nentries; ++i) {'
+bound = "VECTOR_MAX"
+id = "E-VECTOR"
+why = "the slots of a connection vector"
+
+[[loop]]
+file = "kernel/startup/init-intrinfo.c"
+line = 71
+text = 'for (unsigned hart = 0; hart < ncpu; hart++) {'
+bound = "num_processors"
+id = "A-HARTS"
+why = "one turn a hart"
+
+[[loop]]
+file = "kernel/ext/query.c"
+line = 232
+text = 'for (unsigned i = 0; i < KSTAT_SOUL_COUNT; i++) {'
+bound = "KSTAT_SOUL_COUNT"
+id = "E-CONST"
+why = "one turn an object pool"
+
+[[loop]]
+file = "kernel/ext/pa.c"
+line = 1260
+text = 'while (ka.freeq < PA_FREE_QUEUES &&'
+bound = "PA_FREE_QUEUES"
+id = "E-CONST"
+why = "one turn an empty free queue"
+
+[[loop]]
+file = "kernel/ext/pa.c"
+line = 1448
+text = 'for (rover = blk_head; (bh = *rover); rover++) {'
+bound = "pa_blocks"
+id = "A-BLOCKS"
+why = "the physical memory blocks"
+
+[[loop]]
+file = "kernel/ext/pa.c"
+line = 1453
+text = 'for (qp = bh->free[PA_DEFAULT_QUEUE].next;'
+bound = "PA_LARGEST_RUN_VISITS"
+id = "E-CONST"
+why = "the visits counter, shared by all blocks"
+
+[[loop]]
+file = "kernel/ext/pa.c"
+line = 1459
+text = 'for (size_t q = PA_FREE_QUEUES - 1; q > best; q--)'
+bound = "PA_FREE_QUEUES"
+id = "E-CONST"
+why = "one turn a short-run queue"
+
+[[loop]]
+file = "kernel/time/timer-core.c"
+line = 194
+text = 'for (queue = queue_head; queue; queue = queue->next) {'
+bound = "timer_queues"
+id = "A-CLOCKPERIOD"
+why = "the timer queues"
+
+[[loop]]
+file = "kernel/time/timer-core.c"
+line = 197
+text = 'for (i = 0; i <= queue->mask; i++) {'
+bound = "timer_slots"
+id = "A-CLOCKPERIOD"
+why = "the slots of one queue"
+
+[[loop]]
+file = "kernel/time/timer-core.c"
+line = 199
+text = 'for (tip = first->link.next; tip != first; tip = tip->link.next) {'
+bound = "timers_armed"
+id = "A-TIMERS"
+why = "the timers of one slot"
+
+[[loop]]
+file = "kernel/time/timer-core.c"
+line = 1125
+text = 'do {'
+bound = "0"
+id = "A-ONE-HART"
+why = "the clock changes only in the timer interrupt, which is off"
+at = [1129]
+
+[[loop]]
+file = "kernel/time/timer-core.c"
+line = 1132
+text = 'for (queue = queue_head; queue; queue = queue->next) {'
+bound = "timer_queues"
+id = "A-CLOCKPERIOD"
+why = "the timer queues"
+
+[[loop]]
+file = "kernel/time/timer-core.c"
+line = 1134
+text = 'for (i = 0; i <= queue->mask; ++i) {'
+bound = "timer_slots"
+id = "A-CLOCKPERIOD"
+why = "the slots of one queue"
+
+[[loop]]
+file = "kernel/time/timer-core.c"
+line = 1136
+text = 'for (;;) {'
+bound = "timers_armed"
+id = "A-TIMERS"
+why = "the timers of one slot"
+at = [1137, 1138, 1140]
+
+[[loop]]
+file = "kernel/time/clock-core.c"
+line = 450
+text = '} while (adjust != qtp->nsec_tod_adjust);'
+bound = "0"
+id = "A-ONE-HART"
+why = "clock_settime cannot run in between"
+
+[[loop]]
+file = "arch/riscv/cpu-misc.c"
+line = 766
+text = '} while ((s & 1u) ||'
+bound = "0"
+id = "A-ONE-HART"
+why = "the seqlock writer cannot run in between"
+
+[[loop]]
+file = "arch/riscv/include/sv39-lookup.h"
+line = 79
+text = 'for (int level = 2; level >= 0; level--) {'
+bound = "3"
+id = "E-CONST"
+why = "the three levels of Sv39"
+headers = 2
+
+[[loop]]
+file = "kernel/printk/kprintf.c"
+line = 71
+text = 'while ('
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+
+[[loop]]
+file = "kernel/printk/kprintf.c"
+line = 151
+text = 'for (buf--, fmt--, len = 0; len < buflen && (*++buf = *++fmt); len++) {'
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+
+[[loop]]
+file = "kernel/printk/kprintf.c"
+line = 341
+text = 'for (unsigned i = 0; i < copy; i++)'
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+
+[[loop]]
+file = "kernel/printk/kprintf.c"
+line = 426
+text = 'if ((long) (now - next) < 0 ||'
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+
+[[loop]]
+file = "kernel/printk/kprintf.c"
+line = 437
+text = 'while (prev < n &&'
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+
+[[loop]]
+file = "kernel/printk/kprintf.c"
+line = 666
+text = 'for (unsigned cpu = 0; cpu < num_processors; ++cpu)'
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+
+[[loop]]
+file = "kernel/printk/kprintf.c"
+line = 672
+text = 'if (atomic_compare_exchange_strong_explicit(&crash_peers_at_entry, &set,'
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+
+[[loop]]
+file = "kernel/printk/kprintf.c"
+line = 678
+text = 'for (unsigned cpu = 0; cpu < num_processors; cpu++) {'
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+
+[[loop]]
+file = "kernel/printk/kprintf.c"
+line = 768
+text = 'for (; i > 0; v /= 10) {'
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+
+[[loop]]
+file = "kernel/trace/instr/tr-dumper.c"
+line = 167
+text = 'for (uint32_t i = 0; i < n; i++) {'
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+
+[[loop]]
+file = "kernel/trace/instr/tr-dumper.c"
+line = 79
+text = 'for (uint32_t i = start; i < n; i++) {'
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+
+[[loop]]
+file = "kernel/startup/lib/mem.c"
+line = 137
+text = 'for (n = 0; s[n]; n++)'
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+
+[[loop]]
+file = "kernel/printk/kprintf.c"
+line = 165
+text = 'do {'
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+at = [167]
+
+[[loop]]
+file = "kernel/printk/kprintf.c"
+line = 263
+text = """while (*fmt >= '0' && *fmt <= '9') {"""
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+
+[[loop]]
+file = "kernel/printk/kprintf.c"
+line = 281
+text = 'do {'
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+at = [285]
+
+[[loop]]
+file = "kernel/printk/kprintf.c"
+line = 307
+text = 'while (++len < buflen && width > strwidth) {'
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+
+[[loop]]
+file = "kernel/printk/kprintf.c"
+line = 314
+text = 'for (str--; ++len < buflen && (*++buf = *++str);) {'
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+
+[[loop]]
+file = "kernel/printk/kprintf.c"
+line = 321
+text = 'while (++len < buflen && width > strwidth) {'
+bound = "0"
+id = "A-UNCOUNTED"
+why = "console output of a crash"
+uncounted = true
+inlined = true
+
+# ---- the irqoff records of scripts/preempt-inventory.txt
+
+[[inventory]]
+file = "kernel/core/idle.c"
+function = "idle_pick_thread"
+line = 118
+text = 'for (thp = DISPATCH_THP(dpp, pri); thp;'
+at = 119
+
+[[inventory]]
+file = "kernel/core/idle.c"
+function = "idle_pick_thread"
+line = 155
+text = 'for (thp = DISPATCH_THP(dpp, pri); thp;'
+at = 156
+
+[[inventory]]
+file = "kernel/ext/pa.c"
+function = "kext_pa_free_info"
+line = 1260
+text = 'while (ka.freeq < PA_FREE_QUEUES &&'
+at = 1261
+
+[[inventory]]
+file = "kernel/ext/pa.c"
+function = "pa_alloc_body"
+line = 644
+text = 'for (;;) {'
+at = 645
+
+[[inventory]]
+file = "kernel/ext/pa.c"
+function = "pa_alloc_body"
+line = 707
+text = 'for (;;) {'
+at = 712
+
+[[inventory]]
+file = "kernel/ext/pa.c"
+function = "pa_alloc_body"
+line = 634
+text = 'for (curr_size = (flags & PAA_FLAG_CONTIG) ? size_left'
+at = 635
+
+[[inventory]]
+file = "kernel/ext/pa.c"
+function = "pa_alloc_body"
+line = 614
+text = 'while (*tail) {'
+at = 615
+
+[[inventory]]
+file = "kernel/ext/pa.c"
+function = "pa_alloc_body"
+line = 686
+text = 'while (FREE_LIST_EMPTY(bhp, current_q)) {'
+at = 687
+
+[[inventory]]
+file = "kernel/ext/pa.c"
+function = "pa_largest_free_run"
+line = 1453
+text = 'for (qp = bh->free[PA_DEFAULT_QUEUE].next;'
+at = 1454
+
+[[inventory]]
+file = "kernel/ext/pa.c"
+function = "pa_largest_free_run"
+line = 1448
+text = 'for (rover = blk_head; (bh = *rover); rover++) {'
+at = 1451
+
+[[inventory]]
+file = "kernel/ext/query.c"
+function = "kext_proc_syschan_detach"
+line = 501
+text = 'for (pup = pril_first(&chp->send_queue); pup; pup = next) {'
+at = 504
+
+[[inventory]]
+file = "kernel/ipc/channel.c"
+function = "ksys_channel_destroy"
+line = 757
+text = 'while ('
+at = 758
+
+[[inventory]]
+file = "kernel/ipc/connect.c"
+function = "ksys_connect_attach"
+line = 470
+text = 'for (vec = &prpc->fdcons;;) {'
+at = 471
+
+[[inventory]]
+file = "kernel/ipc/connect.c"
+function = "ksys_connect_server_info"
+line = 1074
+text = 'for (;;) {'
+at = 1075
+
+[[inventory]]
+file = "kernel/ipc/connect.c"
+function = "ksys_connect_server_info"
+line = 1075
+text = 'while ((cop = vector_search(vec, coid, &coid))) {'
+at = 1076
+
+[[inventory]]
+file = "kernel/ipc/fastmsg.c"
+function = "ksys_msg_receivev"
+line = 3186
+text = 'for (;;) {'
+at = 3188
+
+[[inventory]]
+file = "kernel/ipc/fastmsg.c"
+function = "ksys_msg_sendnotification"
+line = 2645
+text = 'while ((thp) && (thp->internal_flags & RTMUX_ITF_MSG_DELIVERY)) {'
+at = 2646
+absent = ["kernel/ipc/fastmsg.c", 2644, '#if CONFIG_PROCESSORS_MAX > 1 && defined(CONFIG_SMP_MSGOPT)']
+
+[[inventory]]
+file = "kernel/ipc/fastmsg.c"
+function = "receive_candidate"
+line = 484
+text = 'while (thp) {'
+at = 486
+
+[[inventory]]
+file = "kernel/ipc/fastmsg.c"
+function = "sendv_body"
+line = 2046
+text = 'while ((thp) && (thp->internal_flags & RTMUX_ITF_MSG_DELIVERY)) {'
+at = 2047
+absent = ["kernel/ipc/fastmsg.c", 2045, '#if CONFIG_PROCESSORS_MAX > 1 && defined(CONFIG_SMP_MSGOPT)']
+
+[[inventory]]
+file = "kernel/ipc/fastmsg.c"
+function = "sendv_body"
+line = 2399
+text = 'while (recv_recheck &&'
+at = 2400
+absent = ["kernel/ipc/fastmsg.c", 2398, '#if CONFIG_PROCESSORS_MAX > 1 && defined(CONFIG_SMP_MSGOPT)']
+
+[[inventory]]
+file = "kernel/ipc/message-core.c"
+function = "remove_unblock"
+line = 779
+text = 'for (pup = pril_first(&chp->send_queue); pup; pup = pup2) {'
+at = 780
+
+[[inventory]]
+file = "kernel/ipc/notification.c"
+function = "notification_add"
+line = 71
+text = 'while ((pup) && (pup->priority == (uint8_t) priority)) {'
+at = 72
+
+[[inventory]]
+file = "kernel/ipc/notification.c"
+function = "notification_add_reserved"
+line = 162
+text = 'for (pup = pril_first(queue); pup; pup = pril_next(pup)) {'
+at = 163
+
+[[inventory]]
+file = "kernel/ipc/notification.c"
+function = "notification_deliver"
+line = 287
+text = 'while ((thp) && (thp->internal_flags & RTMUX_ITF_MSG_DELIVERY)) {'
+at = 288
+absent = ["kernel/ipc/notification.c", 286, '#if CONFIG_PROCESSORS_MAX > 1 && defined(CONFIG_SMP_MSGOPT)']
+
+[[inventory]]
+file = "kernel/object/vector.c"
+function = "vector_add"
+line = 196
+text = 'for (prev = &vec->free; (cur = VECAND(*prev, ~3)); prev = cur) {'
+at = 197
+
+[[inventory]]
+file = "kernel/object/vector.c"
+function = "vector_has_room"
+line = 218
+text = 'for (cur = VECAND(vec->free, ~3); cur; cur = VECAND(*cur, ~3)) {'
+at = 219
+
+[[inventory]]
+file = "kernel/object/vector.c"
+function = "vector_install"
+line = 277
+text = 'for (inc = nentries - vec->nentries; --inc; ++cur) {'
+at = 278
+
+[[inventory]]
+file = "kernel/object/vector.c"
+function = "vector_rem"
+line = 368
+text = 'while (!VEC_IS_FREE(*vecp)) {'
+at = 369
+
+[[inventory]]
+file = "kernel/sched/dispatch.c"
+function = "sched_ss_adjust"
+line = 811
+text = 'while ((ssrepl = *pssrepl) && ssrepl->repl_time <= bound) {'
+at = 812
+
+[[inventory]]
+file = "kernel/sched/dispatch.c"
+function = "sched_ss_update"
+line = 717
+text = 'while (*pssrepl && (*pssrepl)->repl_time < ssrepl->repl_time) {'
+at = 718
+
+[[inventory]]
+file = "kernel/sched/dispatch.c"
+function = "select_thread_default"
+line = 254
+text = 'for (thp = DISPATCH_THP(dpp, hipri); thp;'
+at = 255
+absent = ["kernel/sched/dispatch.c", 70, '#if CONFIG_PROCESSORS_MAX > 1 /* PDB condition is true */']
+
+[[inventory]]
+file = "kernel/sched/dispatch.c"
+function = "select_thread_default"
+line = 299
+text = 'for (thp = DISPATCH_THP(odpp, pri); thp;'
+at = 300
+absent = ["kernel/sched/dispatch.c", 70, '#if CONFIG_PROCESSORS_MAX > 1 /* PDB condition is true */']
+
+[[inventory]]
+file = "kernel/sched/dispatch.c"
+function = "ss_repl_remove"
+line = 876
+text = 'while ((ssrepl = *pssrepl)) {'
+at = 877
+
+[[inventory]]
+file = "kernel/sched/dispatch.c"
+function = "yield_default"
+line = 3070
+text = 'for (thp = DISPATCH_THP(dpp, prio); thp;'
+at = 3071
+absent = ["kernel/sched/dispatch.c", 3069, '#if CONFIG_PROCESSORS_MAX > 1']
+
+[[inventory]]
+file = "kernel/sync/wait.c"
+function = "ksys_sync_condvar_signal"
+line = 2496
+text = 'do {'
+at = 2497
+
+[[inventory]]
+file = "kernel/sync/wait.c"
+function = "mutex_fail_waiters_locked"
+line = 1534
+text = 'while ((thp = sync_dequeue_head(c, key))) {'
+at = 1535
+
+[[inventory]]
+file = "kernel/time/timer-core.c"
+function = "timer_expiry"
+line = 573
+text = 'for (;;) {'
+at = 574
+
+[[inventory]]
+file = "kernel/time/timer-core.c"
+function = "timer_expiry"
+line = 600
+text = 'for (;;) {'
+at = 601
+
+[[inventory]]
+file = "kernel/time/timer-core.c"
+function = "timer_expiry"
+line = 603
+text = 'for (;;) {'
+at = 604
+
+[[inventory]]
+file = "kernel/time/timer-core.c"
+function = "timer_insert"
+line = 375
+text = 'for (;;) {'
+at = 376
+
+[[inventory]]
+file = "kernel/time/timer-core.c"
+function = "timer_next"
+line = 1125
+text = 'do {'
+at = 1126
+
+[[inventory]]
+file = "kernel/time/timer-core.c"
+function = "timer_next"
+line = 1136
+text = 'for (;;) {'
+at = 1137
+
+[[inventory]]
+file = "kernel/time/timer-core.c"
+function = "timer_recompute_deadline"
+line = 199
+text = 'for (tip = first->link.next; tip != first; tip = tip->link.next) {'
+at = 200
+
+[[inventory]]
+file = "kernel/time/timer.c"
+function = "ksys_timer_info"
+line = 304
+text = 'while ((found = vector_search(&prp->timers, id, &id)) != NULL &&'
+at = 305
