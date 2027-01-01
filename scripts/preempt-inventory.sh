@@ -19,8 +19,11 @@
 #
 # A loop is treated as trivially bounded and skipped only when it is a counting
 # loop: a for loop with an integer induction step AND a relational condition, a
-# for loop that walks a NULL-terminated kernel list, or a while whose condition
-# is a pure integer countdown (a decrement, no disjunction). Every other loop (a
+# for loop that walks a NULL-terminated kernel chain, or a while whose condition
+# is a pure integer countdown (a decrement, no disjunction). A priority-list or
+# ready-queue walk is not such a chain: its length follows the queued requests
+# or threads, so a for loop advanced by pril_next() or link3_to_thread(), in its
+# step or through a cursor its body saves, is a candidate. Every other loop (a
 # condition-only for, a spin, a pointer-walk while, a queue drain, a do-while)
 # is a candidate long path and must appear in scripts/preempt-inventory.txt,
 # classified as one of the classes below. The reason column must carry the
@@ -219,6 +222,34 @@ printf '%s\n' "$SOURCES" | while IFS= read -r f; do
         }
         return s
     }
+    # 1 when the for loop at line n advances along a priority list or a ready
+    # queue: the step calls pril_next() or link3_to_thread(), or assigns a saved
+    # cursor that the body takes from one of them.
+    function queuewalk(n, step,   v, re, s, k, o, c, depth, opened) {
+        re = "(pril_next|link3_to_thread)[ \t]*\\("
+        if (step ~ ("(^|[^A-Za-z_0-9])" re))
+            return 1
+        v = step
+        sub(/^[^=]*=[ \t]*/, "", v)
+        sub(/[ \t]*\).*/, "", v)
+        if (v !~ /^[A-Za-z_][A-Za-z_0-9]*$/)
+            return 0
+        re = "(^|[^A-Za-z_0-9.>])" v "[ \t]*=[ \t]*" re
+        for (k = n; k <= total; k++) {
+            s = strip(lines[k])
+            if (s ~ re)
+                return 1
+            o = gsub(/\{/, "{", s)
+            c = gsub(/\}/, "}", s)
+            depth += o - c
+            if (o)
+                opened = 1
+            # The body ends at its closing brace, or two lines on without one.
+            if (opened ? depth <= 0 : k >= n + 2)
+                break
+        }
+        return 0
+    }
     { lines[NR] = $0; total = NR }
     END {
         curfunc = "?"
@@ -299,10 +330,10 @@ printf '%s\n' "$SOURCES" | while IFS= read -r f; do
                         continue
                     # NULL-terminated chain walk: the step reassigns the cursor
                     # to a linked field and the condition is just the cursor, so
-                    # the walk is bounded by a kernel-owned list length. Only the
-                    # unbounded shapes (for (;;), condition-only, spin) remain.
+                    # the walk is bounded by a kernel-owned list length. A queue
+                    # walk is not skipped: what is queued sets its length.
                     if (step ~ /=.*(->|next|prev|sibling|link)/ && cond ~ /[A-Za-z]/ &&
-                        cond !~ /(&&|\|\||<|>|==|!=)/)
+                        cond !~ /(&&|\|\||<|>|==|!=)/ && !queuewalk(n, step))
                         continue
                 }
             }
