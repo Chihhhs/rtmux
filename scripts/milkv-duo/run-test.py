@@ -287,6 +287,69 @@ def one_compiler():
     return ok
 
 
+def refused_install():
+    """install-images.sh refuses a later configuration: nothing on the card changes."""
+    def tree(d):
+        found = {}
+        for at, _, files in os.walk(d):
+            found[at] = None
+            for f in files:
+                with open(os.path.join(at, f), "rb") as h:
+                    found[os.path.join(at, f)] = h.read(), os.stat(h.fileno()).st_mtime_ns
+        return found
+
+    def write(path, text):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def image(c, text, compiler="gcc 1", file="kernel.bin"):
+        write(f"{img}/{c}/{file}", text)
+        write(f"{img}/{c}/build.txt", f"config={c}\ncompiler={compiler}\n")
+
+    def install():
+        r = subprocess.run([os.path.join(HERE, "install-images.sh"), "--images", img, "--mount", card],
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    bad = []
+    with tempfile.TemporaryDirectory() as tmp:
+        img, card = tmp + "/img", tmp + "/card"
+        write(card + "/fip.bin", "fip")
+        write(card + "/uEnv.txt", "")
+        image("R0", "old")
+        image("TX", "image: config=TX build=abc\n")
+        code, text = install()
+        before = tree(card)
+        if code or len(before) != 8:  # the card, two directories, five files
+            bad.append(f"first install: exit {code}\n{text}")
+        # R0 and a new R0x come before the one that is refused.
+        image("R0", "new")
+        image("R0x", "new")
+        for why, *spoiled in (("built with gcc 2", "TX", "image: config=TX build=abc\n", "gcc 2"),
+                              ("names no compiler", "TX", "image: config=TX build=abc\n", ""),
+                              ("does not name one build", "TX", "no build line"),
+                              ("holds no image", "TY", "-", "gcc 1", "notes.txt")):
+            image(*spoiled)
+            both = tree(card), tree(img)
+            code, text = install()
+            if code != 2 or why not in text or (tree(card), tree(img)) != both or both[0] != before:
+                bad.append(f"{why}: exit {code}, card changed: {tree(card) != before}\n{text}")
+            image("TX", "image: config=TX build=abc\n")
+        for f in "notes.txt", "build.txt":
+            os.unlink(f"{img}/TY/{f}")
+        os.rmdir(img + "/TY")
+        code, text = install()
+        after = tree(card)
+        rows = after[card + "/images.tsv"][0].decode().splitlines()
+        if code or [r.split("\t")[1] for r in rows] != ["file", "fip.bin", "R0/kernel.bin", "R0x/kernel.bin",
+                                                       "TX/kernel.bin"] or \
+                after[card + "/R0/kernel.bin"][0] != b"new" or after[card + "/images.tsv"][0] != tree(img)[img + "/images.tsv"][0]:
+            bad.append(f"good install: exit {code}\n{text}")
+    print(f"{'ok  ' if not bad else 'FAIL'} a refused install changes nothing" + "".join(f"; {b}" for b in bad))
+    return not bad
+
+
 TX = ("--config", "TX", "--mode", "tm-basic")
 TXM = ("--config", "TXM", "--mode")
 
@@ -324,6 +387,7 @@ def main():
         case("test pins", 0, "pass", extra=("--mode", "tm-interrupt-preemption")),
         dry_run_order(),
         one_compiler(),
+        refused_install(),
     ]
     print(f"run-test: {'PASS' if all(ok) else 'FAIL'} ({sum(ok)}/{len(ok)})")
     return 0 if all(ok) else 1

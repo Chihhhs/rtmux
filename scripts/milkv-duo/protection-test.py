@@ -69,6 +69,7 @@ _txm_module_kernel_call_dispatcher: .space 8
 """
 CALLED = "thread_create queue_receive thread_sleep mutex_put".split()
 NEVER = "thread_terminate"
+ENTRY = "_txm_module_manager_user_mode_entry"
 
 
 def build(out, source, at):
@@ -82,7 +83,7 @@ def build(out, source, at):
     subprocess.run([CROSS + "objcopy", "-O", "binary", out + ".elf", out + ".bin"], check=True)
 
 
-def image_set(name, build_id="abc", reach_module=None, module=None):
+def image_set(name, build_id="abc", reach_module=None, module=None, entry=0x80201000):
     """images/TXM. module: what to change in tm-message, in both residents;
     reach_module: in the one of txm-reach alone."""
     d = f"{tmp}/{name}"
@@ -92,6 +93,8 @@ def image_set(name, build_id="abc", reach_module=None, module=None):
     def make(path, test, kw):
         build(path, MODULE.format(**{"extra": "", "spoil": "", "request": 1, "test": test,
                                      "functions": functions, **(kw or {})}), 0x84000000)
+    with open(d + "/wiring.h", "w") as f:
+        f.write("#define GPIO_BASE    0x03020000UL\n")
     for t in TESTS:
         make(f"{d}/tm_{t}", t, module if t == "message" else None)
         make(f"{d}/tests/{t}", t, (reach_module or module) if t == "message" else None)
@@ -99,6 +102,7 @@ def image_set(name, build_id="abc", reach_module=None, module=None):
         s = f'.section .rodata\n.asciz "image: config=TXM build={build_id}\\n"\n'
         for i, t in enumerate(TESTS, 1):
             s += f'n{i}: .asciz "tm-{t}"\n.balign 16\ns{i}: .incbin "{where}{t}.bin"\ne{i}:\n'
+        s += f".globl {ENTRY}\n.set {ENTRY}, {entry:#x}\n"
         build(f"{d}/{out}", s, 0x80200000)
     shutil.copy(f"{d}/tm-all.bin", f"{d}/kernel.bin")
     shutil.copy(f"{d}/tests/txm-reach.bin", f"{d}/txm-reach.bin")
@@ -223,6 +227,15 @@ def row(i, column, value, test="message"):
     return {"change": change}
 
 
+def rows_of(t, value, *at):
+    """Like row(), for the flags of several rows."""
+    def change(test, rows):
+        if test == t:
+            for i in at:
+                rows[i][5] = value
+    return {"change": change}
+
+
 def record(i, **new):
     return lambda rows: rows[i].update(new)
 
@@ -289,6 +302,35 @@ def tests():
     run("writable and executable", 2, "writable and executable", reach=row(11, 5, "VRWXU-AD"))
     run("a cacheable device", 2, "device needs 0x12", reach=row(6, 6, "0xe"))
     run("no writable memory", 2, "no memory to write to", reach=row(11, 5, "VR--U-AD"))
+
+    # Mappings for user mode. Rows 0 to 6 are the resident's, 7 to 13 the module's: text,
+    # user entry page, resident data, module text and data, shared page, GPIO; then the
+    # GPIO page of the interrupt test.
+    irq, no = "interrupt-preemption", "a user page that no module may have"
+    run("resident data for user mode", 2, "0x80202000 VRW-UGAD is " + no, reach=rows_of("message", "VRW-UGAD", 2, 9))
+    run("resident data for one module", 2, "0x80202000 VRW-U-AD is " + no, reach=row(9, 5, "VRW-U-AD"))
+    run("the window of another module", 2, "0x84202000 VRW-U-AD is " + no, reach={"change": lambda t, rows:
+        rows.append([1, "0x84202000", "0x84202000", "0x1000", 0, "VRW-U-AD", "0xe"])})
+    run("module data for the resident's root", 2, "0x84002000 VRW-U-AD is " + no, reach=row(4, 5, "VRW-U-AD"))
+    for flags in "VR-XUGAD", "VRW-UGAD":
+        run(f"user entry page {flags}", 2, f"0x80201000 {flags} is " + no, reach=rows_of("message", flags, 1, 8))
+    run("shared page that is executable", 2, "0x84800000 VR-XU-AD is " + no, reach=row(12, 5, "VR-XU-AD"))
+    run("the GPIO page in another test", 2, "tm-message: 0x3020000 VRW-U-AD is " + no, reach={"change":
+        lambda t, rows: t == "message" and rows.append([1, "0x3020000", "0x3020000", "0x1000", 0, "VRW-U-AD", "0x12"])})
+    run("the GPIO page through the alias", 2, "0x2003020000 VRW-U-AD is " + no, reach=row(13, 5, "VRW-U-AD", irq))
+    for flags in "VR-XU-AD", "VRW-UGAD", "VR--U-AD":
+        run(f"GPIO page {flags}", 2, f"0x3020000 {flags} is " + no, reach=row(14, 5, flags, irq))
+    run("more than the GPIO page", 2, "0x3020000 VRW-U-AD is " + no, reach=row(14, 3, "0x2000", irq))
+    run("another device", 2, "0x3021000 VRW-U-AD is " + no, reach={"change": lambda t, rows: t == irq and
+        rows[14].__setitem__(slice(1, 3), ["0x3021000"] * 2)})
+    other_bank = {"change": lambda t, rows: [
+        r.__setitem__(slice(1, 3), [r[1].replace("3020", "3021"), "0x3021000"]) for r in rows if r[6] == "0x12"]}
+    run("a device page that the wiring does not name", 2, "0x3021000 VRW-U-AD is " + no, reach=other_bank)
+    run("shared page that is read-only", 0, reach=row(12, 5, "VR--U-AD"))
+    run("more than the shared page", 2, "0x84800000 VRW-U-AD is " + no, reach={"change": lambda t, rows:
+        t == "message" and rows[12].__setitem__(3, "0x2000") or t == "message" and rows[12].__setitem__(5, "VRW-U-AD")})
+    run("user entry page elsewhere than in the ELF", 2, "0x80201000 V--XUGAD is " + no,
+        images=image_set("entry", entry=0x80208000))
 
     # Images.
     run("images of another build", 2, "not of build", images=image_set("other", "abd"))
