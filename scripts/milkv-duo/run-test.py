@@ -21,6 +21,7 @@ import tty
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SHA_K, SHA_I, SHA_T = "a" * 64, "b" * 64, "e" * 64
+SHA_M, SHA_C = "1" * 64, "2" * 64  # TXM: Thread-Metric, txm-context
 KSIZE, ISIZE, TXSIZE = 1000, 2000, 100
 TX_BUILD = "0123456789ab-ba9876543210"
 
@@ -84,7 +85,8 @@ class Board(threading.Thread):
             rc = 0
             m = re.match(r"fatload mmc 0 \S+ (\S+)", cmd)
             if m:
-                size = {"kernel.bin": KSIZE, "initramfs.cpio": ISIZE}.get(
+                env["config"] = m.group(1).split("/")[0]
+                size = {"kernel.bin": TXSIZE if env["config"] == "TXM" else KSIZE, "initramfs.cpio": ISIZE}.get(
                     m.group(1).split("/")[-1], TXSIZE
                 )
                 if self.fault == "short" and "initramfs" in cmd:
@@ -105,7 +107,7 @@ class Board(threading.Thread):
             elif cmd.startswith("setenv bootargs tx.run="):
                 env["threadx"] = cmd.split("=", 1)[1]
             elif cmd.startswith("booti") and "threadx" in env:
-                return self.threadx(env["threadx"])
+                return self.threadx(env["config"], env["threadx"])
             elif cmd.startswith("booti"):
                 return self.guest(env["rtmux_args"])
             n = re.search(r"echo RC(\d+)=", full)
@@ -113,11 +115,11 @@ class Board(threading.Thread):
                 self.say(f"RC{n.group(1)}={rc}\n")
             self.say("soph# ")
 
-    def threadx(self, args):
+    def threadx(self, config, args):
         """An older image of the same configuration and size differs in its id."""
         mode = args.split(",")[0]
         build = "c" * 12 if self.fault == "build" else TX_BUILD
-        self.say(f"Starting kernel ...\n\nimage: config=TX build={build}\n")
+        self.say(f"Starting kernel ...\n\nimage: config={config} build={build}\n")
         self.say(f"ThreadX {mode}: BEGIN\nThreadX {mode}: PASS\n")
 
     def guest(self, args):
@@ -151,6 +153,8 @@ def images(tmp, build=True):
         ("R0", "R0/kernel.bin", "0x80200000", str(KSIZE), SHA_K, "-"),
         ("R0", "R0/initramfs.cpio", "0x88000000", str(ISIZE), SHA_I, "-"),
         ("TX", "TX/tm_basic.bin", "0x80200000", str(TXSIZE), SHA_T, TX_BUILD),
+        ("TXM", "TXM/kernel.bin", "0x80200000", str(TXSIZE), SHA_M, TX_BUILD),
+        ("TXM", "TXM/txm-context.bin", "0x80200000", str(TXSIZE), SHA_C, TX_BUILD),
     ]
     with open(path, "w") as f:
         for r in rows:
@@ -164,7 +168,7 @@ WIRING = """header_pin\tpad\tbank\tbit\tdirection\tmux_register\tmux_value\tbase
 """
 
 
-def case(name, want, reason="", fault=None, extra=(), boots=1, timeout=20):
+def case(name, want, reason="", fault=None, extra=(), boots=1, timeout=20, payload=SHA_K):
     with tempfile.TemporaryDirectory() as tmp:
         hub = os.path.join(tmp, "hub")
         with open(hub, "w") as f:
@@ -194,7 +198,9 @@ def case(name, want, reason="", fault=None, extra=(), boots=1, timeout=20):
         if reason not in text:
             errs.append(f"no {reason!r} in the output")
         ran = name not in ("bad argument", "unknown config", "unknown mode", "no wiring",
-                           "old images.tsv")
+                           "old images.tsv") and "no image" not in name
+        if not ran and os.path.exists(os.path.join(tmp, "ev", "manifest.tsv")):
+            errs.append("the manifest has a row of a run without a boot")
         if ran:
             logs = [f"boot-{i}.log" for i in range(1, boots + 1)]
             if not all(os.path.getsize(os.path.join(out, x)) for x in logs):
@@ -203,7 +209,7 @@ def case(name, want, reason="", fault=None, extra=(), boots=1, timeout=20):
                 rows = f.read().splitlines()
             if len(rows) != 2 or len(set(x.count("\t") for x in rows)) != 1:
                 errs.append("the manifest has no well-formed row")
-            elif (SHA_T if "TX" in extra else SHA_K) not in rows[1].split("\t"):
+            elif payload not in rows[1].split("\t"):
                 errs.append("the manifest lacks the hash of the payload")
         if name == "pass" and not errs:
             again = subprocess.run(cmd, env=env, capture_output=True, text=True)
@@ -251,7 +257,38 @@ def dry_run_order():
     return ok
 
 
+def one_compiler():
+    """build.sh without a compiler, and install-images.sh with two of them."""
+    def sh(script, *args, **env):
+        r = subprocess.run([os.path.join(HERE, script), *args], env=dict(os.environ, **env),
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    with tempfile.TemporaryDirectory() as tmp:
+        code, text = sh("build.sh", "--config", "R0", CROSS_COMPILE=tmp + "/none-")
+        ok = code == 2 and "no compiler" in text
+        os.mkdir(tmp + "/card")
+        for f in ("fip.bin", "uEnv.txt"):
+            open(f"{tmp}/card/{f}", "w").close()
+        for c in ("R0", "R0x"):
+            os.makedirs(f"{tmp}/img/{c}")
+            with open(f"{tmp}/img/{c}/kernel.bin", "w") as f:
+                f.write(c)
+        for a, b, want, say in (("gcc 1", "gcc 1", 0, "2 configuration(s)"),
+                                ("gcc 1", "gcc 2", 2, "built with gcc 2"),
+                                ("gcc 1", "", 2, "names no compiler")):
+            for c, x in (("R0", a), ("R0x", b)):
+                with open(f"{tmp}/img/{c}/build.txt", "w") as f:
+                    f.write(f"config={c}\ncompiler={x}\n")
+            code, out = sh("install-images.sh", "--images", tmp + "/img", "--mount", tmp + "/card")
+            ok = ok and code == want and say in out
+            text += out
+    print(f"{'ok  ' if ok else 'FAIL'} one compiler" + ("" if ok else "\n" + text))
+    return ok
+
+
 TX = ("--config", "TX", "--mode", "tm-basic")
+TXM = ("--config", "TXM", "--mode")
 
 
 def main():
@@ -264,8 +301,15 @@ def main():
         case("crash", 2, "crash", fault="crash"),
         case("reboot", 2, "unexpected reboot", fault="reboot"),
         case("wrong image", 2, "wrong image", fault="build"),
-        case("ThreadX", 0, "pass", extra=TX),
-        case("ThreadX, wrong image", 2, "wrong image", fault="build", extra=TX),
+        case("ThreadX", 0, "pass", extra=TX, payload=SHA_T),
+        case("ThreadX, wrong image", 2, "wrong image", fault="build", extra=TX, payload=SHA_T),
+        case("ThreadX, no image", 2, "no image of TX", extra=("--config", "TX", "--mode", "m9")),
+        case("TXM, Thread-Metric", 0, "pass", extra=(*TXM, "tm-basic"), payload=SHA_M),
+        case("TXM, a mode of its own", 0, "pass", extra=(*TXM, "txm-context"), payload=SHA_C),
+        case("TXM, no image", 2, "no image of TXM", extra=(*TXM, "txm-protection")),
+        case("TXM, no image, dry run", 2, "no image of TXM",
+             extra=(*TXM, "txm-protection", "--dry-run")),
+        case("TXM, no image of a test", 2, "no image of TXM", extra=(*TXM, "tm-nosuch")),
         case("old images.tsv", 2, "no build column", extra=TX),
         case("two begins", 2, "2 BEGIN", fault="twice"),
         case("counters closed", 2, "scounteren", fault="scounteren"),
@@ -279,6 +323,7 @@ def main():
         case("status rows", 0, "pass", boots=2, extra=("--mode", "tm-port-test")),
         case("test pins", 0, "pass", extra=("--mode", "tm-interrupt-preemption")),
         dry_run_order(),
+        one_compiler(),
     ]
     print(f"run-test: {'PASS' if all(ok) else 'FAIL'} ({sum(ok)}/{len(ok)})")
     return 0 if all(ok) else 1

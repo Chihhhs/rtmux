@@ -3,7 +3,7 @@
 # "LICENSE" for information on usage and redistribution of this file.
 #
 # SPDX-License-Identifier: Apache-2.0
-"""Synthetic-input test of the host scripts of tasks A to C: each must pass good
+"""Synthetic-input test of the host scripts of tasks A to C and of txm-pte.py: each must pass good
 data (exit 0), fail data that misses its gate (1) and refuse incomplete data (2).
 No number here is a measurement.
 """
@@ -140,6 +140,44 @@ def wiring(name, want, needle="", log=True, mux="3", **change):
         check(f"wiring {name}", got, want, text, needle)
 
 
+# --- txm-pte.py
+def pte_log(change=None, virt=False, mode="txm-context", verdict="PASS", config="TXM"):
+    """The resident and two modules. change(rows) spoils the rows."""
+    mem, dev = ("0x0", "0x0") if virt else ("0xe", "0x12")
+    rows = []
+    for root in (0, 1, 2):
+        rows += [[root, "0x80200000", "0x80200000", "0x1000", 0, "VR-X-GAD", mem],
+                 [root, "0x80201000", "0x80201000", "0x1000", 0, "V--XUGAD", mem],
+                 [root, "0x80202000", "0x80202000", "0x8000", 0, "VRW--GAD", mem]]
+        for m in (1, 2):
+            at, u = 0x84000000 + (m - 1) * 0x200000, "U" if m == root else "-"
+            rows += [[root, hex(at), hex(at), "0x1000", 0, f"VR-X{u}-AD", mem],
+                     [root, hex(at + 0x2000), hex(at + 0x2000), "0x1000", 0, f"VRW-{u}-AD", mem]]
+        rows.append([root, "0x200c000000", "0xc000000", "0x400000", 1, "VRW--GAD", dev])
+    if change:
+        change(rows)
+    return "\r\n".join(
+        [f"image: config={config} build=x", f"ThreadX {mode}: BEGIN"] +
+        ["\t".join(["PTE"] + [str(x) for x in r]) for r in rows] + [f"ThreadX {mode}: {verdict}", ""])
+
+
+def pte(name, want, needle="", change=None, args=(), **kind):
+    with tempfile.TemporaryDirectory() as t:
+        write(t + "/boot-1.log", pte_log(change, **kind))
+        got, text = run("txm-pte.py", "--input", t + "/boot-1.log", "--output", t + "/o.tsv", *args)
+        made = os.path.exists(t + "/o.tsv")
+        if made != (want == 0):
+            text, got = text + f"output written: {made}", -1
+        if made:
+            with open(t + "/o.tsv") as f:
+                text += f.read()
+        check(f"txm-pte {name}", got, want, text, needle)
+
+
+def put(row, column, value):
+    return lambda rows: rows[row].__setitem__(column, value)
+
+
 counters("good", 0)
 counters("instret off without an interrupt", 1, "instret", "FAIL instret")
 counters("ratio", 1, "ratio", "FAIL cycle/time")
@@ -163,5 +201,24 @@ wiring("wrong irq", 1, "DTB says 60", plic_irq="61")
 wiring("wrong mux", 1, "reads 0x4", mux="4")
 wiring("console pin", 1, "console", header_pin="17")
 wiring("empty column", 2, "no document", document="")
+pte("good", 0, "0\t0x200c000000\t0xc000000\t0x400000\t1\tVRW--GAD\t0x12\tdevice")
+pte("QEMU", 0, "24 mappings of 3 roots", virt=True, args=("--virt",))
+pte("QEMU is not the board", 1, "memory needs 0xe", virt=True)
+pte("the board is not QEMU", 1, "needs 0x0", args=("--virt",))
+pte("cacheable device", 1, "device needs 0x12", put(7, 6, "0xe"))
+pte("uncached memory", 1, "memory needs 0xe", put(2, 6, "0x12"))
+pte("writable and executable", 1, "writable and executable", put(2, 5, "VRWX-GAD"))
+pte("write without read", 1, "lacks a flag", put(2, 5, "V-W--GAD"))
+pte("no dirty bit", 1, "lacks a flag", put(4, 5, "VRW---A-"))
+pte("not the identity", 1, "at another address", put(4, 2, "0x84003000"))
+pte("part of a page", 1, "whole pages", put(4, 3, "0x800"))
+pte("overlap", 1, "overlaps", put(1, 3, "0x2000"))
+pte("global in one root", 1, "not in every root", put(3, 5, "VR-X-GAD"))
+pte("user page of two modules", 1, "user page of root 1 too", put(20, 5, "VRW-U-AD"))
+pte("cut line", 2, "cannot read", lambda rows: rows[3].pop())
+pte("one root", 2, "the roots [0]", lambda rows: rows.__delitem__(slice(8, None)))
+pte("a failed run", 2, "did not run once and pass", verdict="FAIL")
+pte("another mode", 2, "did not run once and pass", mode="txm-protection")
+pte("another configuration", 2, "not a boot of TXM", config="TX")
 print(f"analysis-test: {'PASS' if all(results) else 'FAIL'} ({sum(results)}/{len(results)})")
 sys.exit(0 if all(results) else 1)

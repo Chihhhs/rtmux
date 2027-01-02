@@ -9,7 +9,10 @@ missing or cannot be used. A line of a table that starts with # is a comment.
 """
 
 import csv
+import hashlib
 import math
+import re
+import struct
 import sys
 
 
@@ -38,6 +41,51 @@ def read(path, columns, optional=()):
         for c in optional:
             r.setdefault(c, "-")
     return rows
+
+
+def loaded_sha(path, build_id=""):
+    """SHA-256 of what an ELF puts in memory: code, constants, data and layout.
+
+    Two builds of the same code agree in it and differ in the SHA-256 of the file:
+    the debug sections, which are not loaded, have the path of the tree, and the
+    kernel has build_id, the commit, as a string. That string alone counts as a
+    placeholder, and only if the read-only data has it as a whole string exactly once:
+    with a second one nothing says which is the field, and both count as they are. Any
+    other byte, size, address or flag of a loaded section or segment makes a
+    difference, as a constant can steer a loop and an address a cache set.
+    """
+    with open(path, "rb") as f:
+        d = f.read()
+    try:
+        if d[:6] != b"\x7fELF\x02\x01":
+            raise Invalid(f"{path}: not a 64-bit little-endian ELF file")
+        entry, phoff, shoff = struct.unpack_from("<3Q", d, 24)
+        phsize, phnum, shsize, shnum, names = struct.unpack_from("<5H", d, 54)
+        sections = [struct.unpack_from("<2I6Q", d, shoff + i * shsize) for i in range(shnum)]
+        ident = re.compile(rb"(?<![^\0])" + re.escape(build_id.encode()) + rb"(?=\0)")
+        fields = [(s[4] + m.start(), s[4] + m.end()) for s in sections
+                  if build_id and s[1] != 8 and s[2] & 7 == 2  # SHF_ALLOC alone of W, A, X
+                  for m in ident.finditer(d[s[4]:s[4] + s[5]])]
+        h = hashlib.sha256(struct.pack("<Q", entry))
+        for i in range(phnum):
+            kind, flags, _, va, pa, size, room, align = struct.unpack_from(
+                "<2I6Q", d, phoff + i * phsize)
+            h.update(struct.pack("<2I5Q", kind, flags, va, pa, size, room, align))
+        for name, kind, flags, at, offset, size, _, align in sections:
+            if not flags & 2:  # SHF_ALLOC
+                continue
+            name += sections[names][4]
+            what = b"" if kind == 8 else d[offset:offset + size]  # SHT_NOBITS
+            if kind != 8 and len(what) != size:
+                raise Invalid(f"{path}: a section ends after the file")
+            if len(fields) == 1 and offset <= fields[0][0] < offset + size:
+                a, b = (x - offset for x in fields[0])
+                what = what[:a] + b"?" * (b - a) + what[b:]
+            h.update(d[name:d.index(b"\0", name) + 1])
+            h.update(struct.pack("<I4Q", kind, flags, at, size, align) + what)
+    except (struct.error, IndexError, ValueError) as e:
+        raise Invalid(f"{path}: a broken ELF file: {e}") from e
+    return h.hexdigest()
 
 
 def number(s, what):
