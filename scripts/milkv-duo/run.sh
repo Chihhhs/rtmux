@@ -88,6 +88,26 @@ if [ $dry = 0 ]; then
     [ -n "${HUB:-}" ] || die "HUB is not set, so the board cannot be power-cycled"
     [ -e "$SERIAL" ] || die "no serial port $SERIAL"
     command -v "${UHUBCTL%% *}" >/dev/null || die "$UHUBCTL not found"
+    # The manifest takes the build from copies made now, since a build or an install
+    # may replace the files during a run. It must be the build that was installed.
+    snap=$(mktemp -d)
+    trap 'rm -rf "$snap"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    built=${IMAGES_TSV%/*}/$config
+    cp "$IMAGES_TSV" "$snap/images.tsv"
+    cp "$built/build.txt" "$snap/build.txt" 2>/dev/null &&
+        cp "$built/flags.tsv" "$snap/flags.tsv" 2>/dev/null &&
+        flags=$(sed -n 's/^flags_sha256=//p' "$snap/build.txt") &&
+        [ -n "$flags" ] && [ "$(sha256sum "$snap/flags.tsv" | cut -d' ' -f1)" = "$flags" ] ||
+        die "$built lacks the flags.tsv that its build.txt names; build and install $config again"
+    record=$(awk -F '\t' -v c="$config" '
+        NR == 1 { for (i = 1; i <= NF; i++) if ($i == "record") k = i; next }
+        k && $1 == c { print $k }' "$snap/images.tsv" | sort -u)
+    [ "$(sha256sum "$snap/build.txt" | cut -d' ' -f1)" = "$record" ] ||
+        die "$built/build.txt is not the record of the installed images in $IMAGES_TSV; run install-images.sh again"
+    IMAGES_TSV=$snap/images.tsv
+    info=$snap/build.txt
     # Raw data is never overwritten: a rerun takes a new directory.
     for f in "$out"/boot-*.log; do
         [ ! -e "$f" ] || die "$out already holds boot logs; give a new --out"
@@ -112,7 +132,6 @@ BOOTARGS=$bootargs FIXTURE_ARGS=$fixture python3 "$here/board-session.py" \
 [ -f "$out/boots.tsv" ] || exit $status
 
 # One manifest row per run, failed ones included.
-info=${IMAGES_TSV%/*}/$config/build.txt
 val() { sed -n "s/^$1=//p" "$info" 2>/dev/null | head -n 1; }
 sum() { awk -F '\t' -v c="$1" -v f="$2" '$1 == c && $2 == f { print $5 }' "$IMAGES_TSV"; }
 # ThreadX has an image per mode, except that TXM holds Thread-Metric in one.
@@ -123,13 +142,21 @@ TX*) payload=$(sum "$config" "$config/$mode.bin") ;;
 *) payload= ;;
 esac
 [ -n "$payload" ] || payload=$(sum "$config" "$config/kernel.bin")
-mkdir -p "$EVIDENCE"
+mkdir -p "$EVIDENCE/flags"
+# The table of one build, under its own hash: a later build cannot change it.
+[ -f "$EVIDENCE/flags/$flags.tsv" ] || cp "$snap/flags.tsv" "$EVIDENCE/flags/$flags.tsv"
 manifest=$EVIDENCE/manifest.tsv
-[ -s "$manifest" ] ||
-    printf 'run\tconfig\tmode\tboots\tseed\tstatus\trtmux\tthreadx\tthread_metric\tcompiler\tfip_sha256\tpayload_sha256\tinitramfs_sha256\tconfig_sha256\n' >"$manifest"
-printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+old=$(printf 'run\tconfig\tmode\tboots\tseed\tstatus\trtmux\tthreadx\tthread_metric\tcompiler\tfip_sha256\tpayload_sha256\tinitramfs_sha256\tconfig_sha256')
+new=$(printf '%s\tflags_sha256' "$old")
+[ -s "$manifest" ] || printf '%s\n' "$new" >"$manifest"
+# A manifest from before the flags were recorded: its runs get NA, not a guess.
+if [ "$(head -n 1 "$manifest")" = "$old" ]; then
+    awk -F '\t' -v OFS='\t' '{ print $0, NR == 1 ? "flags_sha256" : "NA" }' "$manifest" >"$manifest.new"
+    mv "$manifest.new" "$manifest"
+fi
+printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
     "$out" "$config" "$mode" "$boots" "$seed" "$status" \
     "$(val rtmux)" "$(val threadx)" "$(val thread-metric)" "$(val compiler)" \
     "$(sum - fip.bin)" "${payload:-NA}" \
-    "$(sum "$config" "$config/initramfs.cpio")" "$(val config_sha256)" >>"$manifest"
+    "$(sum "$config" "$config/initramfs.cpio")" "$(val config_sha256)" "$flags" >>"$manifest"
 exit $status

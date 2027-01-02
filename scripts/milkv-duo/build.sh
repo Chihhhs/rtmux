@@ -26,6 +26,8 @@ RTMux images hold the Thread-Metric tests when TM_ROOT has them.
   CROSS_COMPILE (riscv-none-elf-)  one compiler for RTMux, ThreadX and the tests
 
 Images go to build/milkv-duo/images/<name>/. Your .config is put back at the end.
+flags.tsv beside them holds the flags of every compilation and link (build-flags.py);
+for that, each build starts from empty object directories.
 Exit status: 0 built, 2 unknown configuration, missing option or compiler, or
 failed build.
 EOF
@@ -76,6 +78,21 @@ info() # <build>
     echo "thread-metric=$(rev "$tm")"
     echo "compiler=$compiler"
     echo "config_sha256=$(sha256sum "$img/config" | cut -d' ' -f1)"
+    echo "flags_sha256=$(sha256sum "$img/flags.tsv" | cut -d' ' -f1)"
+}
+# From here on every part is built with a toolchain that notes each command it runs.
+record_flags()
+{
+    wrapped=$(python3 scripts/milkv-duo/build-flags.py wrap --cross "$CROSS_COMPILE" \
+        --dir "$tmp/tools" --log "$tmp/notes") || die "$name: cannot record the flags"
+    CROSS_COMPILE=$wrapped
+}
+write_flags() # [--path <NAME>=<dir>]...
+{
+    python3 scripts/milkv-duo/build-flags.py collect --log "$tmp/notes" --out "$img/flags.tsv" \
+        --path "TOOLCHAIN=$toolchain" --path "TOOLCHAIN=$tmp/tools" --path "RTMUX=$PWD" \
+        ${threadx:+--path "THREADX=$threadx"} ${tm:+--path "TM=$tm"} "$@" ||
+        die "$name: no record of the flags"
 }
 # The ThreadX makefiles have other defaults, and Thread-Metric's takes CC and AR from
 # the environment: what is recorded here has to be what they use.
@@ -85,6 +102,11 @@ unset CC AR
 compiler=$("${CROSS_COMPILE}gcc" --version 2>/dev/null | head -n 1)
 [ -n "$compiler" ] || [ $print = 1 ] || die "no compiler ${CROSS_COMPILE}gcc; set CROSS_COMPILE"
 img=build/milkv-duo/images/$name
+toolchain=$(dirname "$(dirname "$(command -v "${CROSS_COMPILE}gcc" 2>/dev/null || echo /none/bin/gcc)")")
+tmp=
+trap '[ -z "$tmp" ] || rm -rf "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 case $name in
 TX | TX100 | TXnc | TXM | TX+t | TXM+t)
     [ $print = 0 ] || die "$name has no RTMux .config"
@@ -94,9 +116,16 @@ TX | TX100 | TXnc | TXM | TX+t | TXM+t)
     trace=
     case $name in *+t) trace=--trace ;; esac
     mkdir -p "$img"
+    tmp=$(mktemp -d)
+    record_flags
+    # What make finds built already, it does not build, and so leaves no note of.
+    rm -rf "$tm/build/c906/$name"
+    # A build that fails from here on must not leave new images beside an old record.
+    rm -f "$img/build.txt"
     TM_ROOT=$tm "$threadx/ports/risc-v64/gnu/example_build/milkv-duo256m/build.sh" \
         --config "${name%+t}" $trace --wiring "$wiring" --out "$img" --jobs "$jobs" >&2 ||
         die "$name: the ThreadX build failed"
+    write_flags --path "OUT=$img"
     sum=$(cat "$img"/*.bin | sha256sum | cut -c1-12)
     info "$sum" >"$img/build.txt"
     echo "build: $img ($sum)"
@@ -115,16 +144,16 @@ for o in $opts; do
         die "$name needs CONFIG_$o, which is not in Kconfig yet"
 done
 
-saved=$(mktemp -d)
+tmp=$(mktemp -d)
+saved=$tmp/saved
+mkdir "$saved"
 [ ! -f .config ] || cp -p .config "$saved/config"
 restore()
 {
     if [ -f "$saved/config" ]; then cp -p "$saved/config" .config; else rm -f .config; fi
-    rm -rf "$saved"
+    rm -rf "$tmp"
 }
 trap restore EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 set --
 for o in $opts; do set -- "$@" "$o=y"; done
@@ -140,6 +169,8 @@ done
 [ $print = 0 ] || { cat .config; exit 0; }
 
 out=$PWD/build/milkv-duo/obj/$name
+rm -rf "$out" # as above: a partial build notes only part of the flags
+record_flags
 # An image without the tests is still good for every other mode.
 if [ -f "$tm/ports/rtmux/Makefile.inc" ]; then
     export TM_ROOT="$tm"
@@ -158,10 +189,12 @@ make -j"$jobs" OUT="$out" IMAGE_ID="config=$name build=$sum" initramfs >&2 ||
 [ "$(sha256sum "$kernel" | cut -c1-12)" = "$sum" ] ||
     die "$name: the kernel changed while the initramfs was built"
 
+rm -f "$img/build.txt" # as above
 cp "$kernel" "$img/kernel.bin"
 cp "$out/arch/riscv/rtmux-kernel" "$img/kernel.elf"
 cp "$out/initramfs.cpio" "$img/initramfs.cpio"
 cp .config "$img/config"
 "${CROSS_COMPILE}nm" -n "$img/kernel.elf" >"$img/kernel.map"
+write_flags --path "OUT=$out"
 info "$sum" >"$img/build.txt"
 echo "build: $img (kernel $sum)"
