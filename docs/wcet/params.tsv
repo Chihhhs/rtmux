@@ -29,7 +29,7 @@ L2	threads	84	confirmed, docs/wcet/params-proposed.md; servers/roottask/include/
 *	horizon	1000000000	confirmed, docs/wcet/params-proposed.md; 1 s, a choice	-
 L0	send_queue	1	confirmed, docs/wcet/params-proposed.md; the measured notification	-
 L1	send_queue	1	confirmed, docs/wcet/params-proposed.md; the measured notification	-
-L2	send_queue	257	confirmed, docs/wcet/params-proposed.md; scripts/milkv-duo/matrix.py:76: the 256 the fixture queues and the measured one	-
+L2	send_queue	257	confirmed, docs/wcet/params-proposed.md; scripts/milkv-duo/matrix.py:90: the 256 the fixture queues and the measured one	-
 *	irq.tick.burst	1	confirmed, docs/wcet/params-proposed.md; one more can be pending	-
 *	irq.tick.spacing	1000000	confirmed, docs/wcet/params-proposed.md; CONFIG_TIMER_HZ=1000 at 1 GHz	-
 *	irq.tick.cost	@quiet-vector+@quiet-handler+@quiet-exit	confirmed, docs/wcet/params-proposed.md; the three rows of path quiet	-

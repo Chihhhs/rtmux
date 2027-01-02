@@ -93,7 +93,7 @@ more timers, for exits that fail (`proc/exit.c:240`) and for stale files
 
 - L2: **257**. The fixture queues 256 notifications with distinct values, so they
   are not merged (`chan-load.c:134-137`; the 256 is `--depth=256`,
-  `scripts/milkv-duo/matrix.py:76`), and the measured one is added. One edge is
+  `scripts/milkv-duo/matrix.py:90`), and the measured one is added. One edge is
   outstanding at a time (`chan-load.c:28`).
 - L0, L1: **1**, the measured notification. `ist` has no channel.
 

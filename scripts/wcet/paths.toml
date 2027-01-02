@@ -711,7 +711,7 @@ name = "send_queue"
 load = "L2"
 value = 257
 confirmed = true
-at = ["scripts/milkv-duo/matrix.py", 76, 'a.append("--depth=256")']
+at = ["scripts/milkv-duo/matrix.py", 90, 'a.append("--depth=256")']
 why = "the 256 the fixture queues and the measured one"
 
 # a tick with no timer due
