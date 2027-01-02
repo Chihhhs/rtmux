@@ -1,0 +1,16 @@
+# The operations of the Thread-Metric tests, for decompose.py; trace-format.md
+# explains them. One traced operation is one round of the test: it begins in the
+# context `begin`, just before first_action, and ends in the context `end`, right
+# after counter. counts is how many of the operations that the test reports (M1)
+# one round holds. joins are the contexts that the round passes through, in
+# order: a number is a Thread-Metric thread id, 8 the interrupt handler.
+# decompose.py --check-operations <TM_ROOT> compares all this with the sources.
+test	source	counts	begin	first_action	end	counter	joins	contexts	handoff
+basic	src/basic_processing.c	1	0	counter_snapshot = tm_basic_processing_counter;	0	tm_basic_processing_counter++;	-	0=tm_basic_processing_thread_0_entry	none: one thread
+cooperative	src/cooperative_scheduling.c	5	0	tm_thread_relinquish();	0	tm_cooperative_thread_0_counter++;	1,2,3,4,0	0=tm_cooperative_thread_0_entry,1=tm_cooperative_thread_1_entry,2=tm_cooperative_thread_2_entry,3=tm_cooperative_thread_3_entry,4=tm_cooperative_thread_4_entry	each relinquish hands the round to the next thread
+preemptive	src/preemptive_scheduling.c	5	0	tm_thread_resume(1);	0	tm_preemptive_thread_0_counter++;	1,2,3,4	0=tm_preemptive_thread_0_entry,1=tm_preemptive_thread_1_entry,2=tm_preemptive_thread_2_entry,3=tm_preemptive_thread_3_entry,4=tm_preemptive_thread_4_entry	each resume hands the round to the higher thread; the suspends return it
+interrupt	src/interrupt_processing.c	1	0	tm_cause_interrupt_sync();	0	tm_interrupt_thread_0_counter++;	8,0	0=tm_interrupt_thread_0_entry,8=tm_interrupt_handler	the in-line call, then the semaphore that the handler puts
+interrupt-preemption	src/interrupt_preemption_processing.c	1	1	tm_cause_interrupt();	1	tm_interrupt_preemption_thread_1_counter++;	8,0,1	0=tm_interrupt_preemption_thread_0_entry,1=tm_interrupt_preemption_thread_1_entry,8=tm_interrupt_preemption_handler	the interrupt, the resume in the handler, the suspend of thread 0
+message	src/message_processing.c	1	0	if (tm_queue_send(0, tm_message_sent) != TM_SUCCESS)	0	tm_message_processing_counter++;	-	0=tm_message_processing_thread_0_entry	none: one thread sends and receives
+synchronization	src/synchronization_processing.c	1	0	status = tm_semaphore_get(0);	0	tm_synchronization_processing_counter++;	-	0=tm_synchronization_processing_thread_0_entry	none: one thread gets and puts
+memory	src/memory_allocation.c	1	0	status = tm_memory_pool_allocate(0, &memory_ptr);	0	tm_memory_allocation_counter++;	-	0=tm_memory_allocation_thread_0_entry	none: one thread allocates and releases

@@ -1,0 +1,203 @@
+# Trace format of the decomposition (task L)
+
+One format for `TX`, `TXM` and RTMux. `scripts/wcet/decompose.py` reads it and
+splits the cycles of an operation into parts. So far only `TX` writes it, and only
+for M1. The last sections say what the others add.
+
+The record and its numbers are defined in
+`ports/common/c906/tm-operation.h` of the Thread-Metric tree (`TM_ROOT`).
+
+## Operations
+
+A traced operation is one **round** of a test: from just before its first action
+to the counter increment that ends it. `operations.tsv` has the begin, the end and
+the contexts of each test, and `decompose.py --check-operations $TM_ROOT` compares
+it with the marks in the test sources.
+
+A round of the cooperative and the preemptive test holds five of the counts that
+the test reports, one for each thread; a round of the others holds one. Taking
+each count as an operation of its own would make five of them overlap. The tables
+divide by the counts, so their "operation" is the one of M1. Each log proves the
+factor: the rounds times the counts have to match the totals that the test printed,
+give or take one round.
+
+**How an id travels.** Ids are the numbers of the rounds, from 1. A context that
+lets another one run puts the id into that context's mailbox just before the
+test's own action (`TM_OPERATION_PASS`), and the other takes it out when it runs
+(`TM_OPERATION_TAKE`), in a thread or in the interrupt handler. All contexts of a
+test share one address space on all three systems. No system call, message or
+kernel object is added. A lost handoff leaves a mailbox empty and a repeated one
+fills it twice, so both show up in the ids.
+
+**Sampling.** `--sample-every=N` (1 to 1,024, default 1) traces the rounds whose
+id is a multiple of N, after 64 rounds of warm-up. `--trace-ops=M` (default 1,024)
+ends the trace after M rounds. The trace is therefore a window of the run and not
+all of it: at N = 1 the preemptive test makes about 770 bytes of kernel records a
+round, and 30 s of that do not fit into the board. On ThreadX the arguments go into
+`tx.run=`, as in `tx.run=tm-message,--sample-every=4`.
+
+Sampling N rounds apart makes the run as a whole faster. It does not make the
+traced rounds cheaper, and the tracer keeps the open frames (below) at all times,
+so a small cost stays in the other rounds as well.
+
+## Records
+
+24 bytes, little endian:
+
+| Bytes | Field | Operation stream | Kernel stream |
+|---|---|---|---|
+| 0-7 | `stamp` | `cycle` | `cycle` |
+| 8-15 | `value` | the id | the open frames before the event; for `SWITCH_IN` those of the thread that comes |
+| 16-19 | `thread` | 0 | the running thread, 0 when there is none; for `SWITCH_IN` the one that comes |
+| 20 | `type` | 1 `BEGIN`, 2 `JOIN`, 3 `END` | 16 `ENTER`, 17 `EXIT`, 18 `SWITCH_OUT`, 19 `SWITCH_IN` |
+| 21 | `class` | 0 | of the frame; 0 for a switch |
+| 22-23 | `detail` | the context: a Thread-Metric thread id, or 8 for the handler | what the frame is |
+
+| Class | Frame | `detail` |
+|---|---|---|
+| 1 | trap | the low 15 bits of `scause`, and bit 15 set for an interrupt |
+| 2 | kernel service | a number that a `TRACE name` line explains |
+| 3 | SBI call | the same |
+| 4 | outermost kernel lock, from acquire to release | the same |
+| 5 | argument checks of the module manager | the same |
+
+**Open frames** are packed one class to a byte, the innermost in the lowest, so at
+most eight may nest. This is the nesting stack of the hart. It belongs to the
+running thread: a switch stores it with the thread that leaves and loads that of
+the thread that comes. A service that waits is thus still open when its thread
+runs again. Since every record carries the stack as the target saw it, the reader
+follows along and notices a missing event at the next one.
+
+**Two streams.** `tm-operation.c` writes the operation stream in the mode that the
+test runs in, and the kernel writes its own. Both read `cycle` on one hart, so the
+reader merges them by the stamp. A kernel event with the same stamp as an edge of a
+round or as a join is refused, since its order is not known.
+
+**The gate** is a 32-bit word in `tm-operation.c`, not 0 while a traced round is
+open. The kernel makes a record only then. It opens before the stamp of `BEGIN` is
+taken and closes after that of `END`, so nothing inside a round is missed; what
+falls outside is ignored.
+
+## Buffers
+
+| Stream | Records | Size | Worst case at the default 1,024 rounds |
+|---|---|---|---|
+| operation | 12,288 | 288 KiB | 7,168, cooperative |
+| kernel, `TX` | 43,690 | 1 MiB | about 32,800, preemptive |
+
+A buffer does not wrap. An event that finds it full is counted in `dropped` and
+lost, and the test runs on. The image then prints `CASE trace-dropped FAIL` and
+ends with `FAIL`, and `decompose.py` exits with 1. A trace that is too long is
+never cut to what fits: ask for fewer rounds, or build with larger buffers
+(`TM_OPERATION_RECORDS`, `TM_TRACE_RECORDS`).
+
+## Log
+
+Printed after the last interval:
+
+```
+TRACE begin format=1 sample_every=1 warmup=64 operations=1024 sampled=1024 rounds=781510 cycles=... time_ticks=...
+TRACE run system=TX board=virt clock=cycle mode=tm-preemptive
+TRACE name class=2 detail=1 name=tx_thread_resume
+TRACE thread id=2149641648 priority=10
+TRACE stream name=operation hart=0 records=6144 capacity=12288 dropped=0 unbalanced=0
+R <base64, up to 57 bytes>
+C <block> <CRC-32 of the block, 8 digits>
+TRACE stream-end name=operation blocks=37
+TRACE stream name=kernel hart=0 ...
+TRACE stream-end name=kernel blocks=193
+TRACE end
+```
+
+- `operations` were asked for, `sampled` were traced, and `rounds` were run.
+- `cycles` and `time_ticks` are the length of the run since the first round. Their
+  ratio turns the intervals of an untraced run into cycles.
+- `board` is `virt` or `c906`. `mode` is `tm-` and the test.
+- A block holds whole records, at most 170 of them, 4,080 bytes.
+- `unbalanced` counts the exits that did not match on the target and the frames
+  that would have been the ninth.
+- Lines that start with `TRACE` and another word are ignored, so a system may add
+  some. A change to a record or to the meaning of a field needs a new `format`.
+
+## Parts
+
+Each cycle between `BEGIN` and `END` goes to exactly one part: that of the
+innermost open frame of the running thread.
+
+| Part | Cycles |
+|---|---|
+| `thread` | the test, the porting layer and the marks, in the threads of the round |
+| `service:<name>`, `sbi:<name>`, `lock:<name>`, `check:<name>` | the frame, without the frames inside it |
+| `trap:<cause>` | the same, from the first stamp of the vector until the registers are restored. An interrupt handler of the test that runs in the trap is in here |
+| `switch` | from `SWITCH_OUT` to `SWITCH_IN`, both for threads of the round and for others |
+| `other-threads` | all that runs while a thread is switched in that takes no part in the round, traps and services included |
+
+The threads of a round are those in which its marks ran.
+
+Where the stamps are on `TX`:
+
+- The trap entry is stamped after two stores, the trap exit and the switch in
+  before the integer registers are loaded.
+- The switch out is stamped once the registers of the thread are saved, so that
+  save is in the service that gave up the hart. After a preemption it is stamped
+  together with the trap exit, and the rest of the save is in the switch.
+- The services are the calls of the porting layer, error checks included. What
+  ThreadX calls inside is not split further.
+- The M-mode timer interrupt and its time in the firmware cannot be seen from
+  S-mode. They are in whatever was interrupted.
+- The cost of a record is in the parts around it.
+
+## Checks
+
+`decompose.py` exits with 1 when:
+
+- a stream dropped a record
+- the target counted an unbalanced frame, a record does not carry the stack that
+  the reader has, an exit does not match, a thread comes back with other frames
+  than it left with, or a round does not end in the thread it began in with
+  nothing open
+- an id begins, joins a context or ends twice, never begins or ends, does not pass
+  through the contexts of `operations.tsv` in their order, or is missing from the
+  sequence
+- fewer rounds were traced than asked for, or the test counted something else
+- the log holds a `FAIL`
+
+It exits with 2 when a log is damaged or cut short, or a test is missing.
+`scripts/wcet/decompose-test.py` breaks a hand-made log in each of these ways.
+
+Two more are judged only for `board=c906`, and printed as `unverified` for `virt`:
+
+- **The parts add up within 5 %.** The sum of the parts is compared with the window:
+  from the first `BEGIN` to the last `END`, divided by all the counts in between.
+  The sum always equals the length of the traced rounds, so what is tested is the
+  time between rounds. With N above 1 the window also holds untraced rounds, which
+  are faster, so this test then includes the cost of tracing.
+- **The traced median is within 5 % of the untraced one.** The window per count,
+  median over the boots, against time per count of the `--untraced` intervals.
+
+## Extensions
+
+**`TXM` (slice 2).** The kernel stream comes from the resident, with the same hooks.
+`tm-operation.c` is linked into the module. The module needs `cycle` in U-mode
+(`TXM_USER_COUNTERS=3`, in the traced build only), and hands the address of its
+gate to the resident in a request at the start. The functions `tm_trace_*` of
+`tm-operation.h` become module requests; `tm_trace_read` copies in blocks for that
+reason. The `ecall` is a trap frame (`detail` 8), the dispatcher a service frame in
+it, and the argument checks a class 5 frame in that. The handler of the interrupt
+test is a thread there, which needs no change: whether a context is in a trap is
+taken from the trace.
+
+**RTMux.** See `trace-rtmux.md`.
+
+**M2 to M5 and M7 (slice 3).** A fixture marks its own rounds: M2 begins at the
+store and ends at t3 with the ISR as a context, M3 goes from the wake to the stamp,
+M4 from request to reply with the server as a context, M5 is one pair, and M7 one
+timer interrupt. They need rows in `operations.tsv` with a metric and a variant
+column, and a `metric` in the `TRACE run` line; without one it is M1.
+`matrix.py --trace` passes `--sample-every` on and keeps the densities apart, as
+`decompose.py` refuses boots of one test that differ in it.
+`predict.py` has to pick the rows of its `--config`, which it does not do yet, as
+soon as the table holds more than one system.
+
+**More harts.** A stream names its hart, and there would be one kernel stream for
+each. Merging them is not defined.
