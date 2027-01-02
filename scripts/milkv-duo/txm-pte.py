@@ -51,6 +51,11 @@ def read(path):
         raise Invalid(f"{path}: not a boot of TXM")
     if re.findall(r"^ThreadX txm-context: (BEGIN|PASS|FAIL)\b", text, re.M) != ["BEGIN", "PASS"]:
         raise Invalid(f"{path}: txm-context did not run once and pass")
+    return mappings(path, text)
+
+
+def mappings(path, text):
+    """The PTE lines of a part of a log."""
     rows = []
     for line in re.findall(r"^PTE.*", text, re.M):
         m = LINE.fullmatch(line)
