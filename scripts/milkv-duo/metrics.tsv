@@ -64,3 +64,5 @@ TXnc	L0,L1,L2	M6	-	-	-	-	-	no	TXnc is run for M1
 R0x	L0,L1,L2	M6	-	-	-	-	-	no	R0x is run for M1 and M5
 TXnc	L0,L1,L2	M7	-	-	-	-	-	no	TXnc is run for M1
 R0x	L0,L1,L2	M7	-	-	-	-	-	no	R0x is run for M1 and M5
+R0	L0,L1,L2	CALIB	user	-	cost-calib	34000	+i	yes	-
+TX,TX100,TXnc,TXM,R0x,R1,R2,R3,R4,R5,R6,RA	L0,L1,L2	CALIB	-	-	-	-	-	no	the costs are those of the core, measured on R0+i

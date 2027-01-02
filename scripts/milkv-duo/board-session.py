@@ -38,7 +38,7 @@ TM_CHECKS = ("port-test", "capacity")
 PROMPT = "soph#"
 # Modes whose fixture takes the pins of task C as arguments. The ThreadX images
 # have them compiled in.
-PIN_MODES = ("gpio-loopback", "rt-board", "chan-load", "tm-interrupt-preemption")
+PIN_MODES = ("gpio-loopback", "rt-board", "chan-load", "cost-calib", "tm-interrupt-preemption")
 UENV_ADDR = "0x81000000"
 # U-Boot's default console buffer; a longer line would be cut without a word.
 UBOOT_LINE_MAX = 255

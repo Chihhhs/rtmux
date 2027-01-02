@@ -874,9 +874,9 @@ fi
 # holds the fixture's arguments.
 case "$rtmux_run" in
 counter-calib|cache-probe|gpio-loopback|sem-pair|lock-probe|chan-load|\
-tickless-active|ipc-payload32|wake-rows)
+tickless-active|ipc-payload32|wake-rows|cost-calib)
     case "$rtmux_run" in
-    gpio-loopback|chan-load)
+    gpio-loopback|chan-load|cost-calib)
         /sbin/logger
         /sbin/virtio-mmio
         /sbin/virtio-mmio --register-boot
@@ -948,7 +948,7 @@ tm-message|tm-synchronization|tm-memory|tm-port-test|tm-capacity)
     sleep 1
     exec /bin/sh -i
     ;;
-tm-*|cost-calib|tickless-deadlines|stimer-check|notify-depth)
+tm-*|tickless-deadlines|stimer-check|notify-depth)
     # Dispatched above once its fixture exists. Refused here, since an unknown
     # mode would boot to a login and hold the board until the timeout.
     echo "RTMux $rtmux_run: BEGIN"
