@@ -1,0 +1,3 @@
+header_pin	pad	bank	bit	direction	mux_register	mux_value	base	plic_irq	trigger	idle_voltage	document	analyzer_channel
+21	EMMC_CMD (GP16, XGPIOA[23])	A	23	out	0x0300105C	0x3	0x03020000	60	none	0V (intended: driven low by the fixture)	UNVERIFIED ON BOARD (no mux readback or measurement); duo-256m-v1.01-schematic.pdf PDF p5 (J3, U4C); 04_SG2002_PINOUT.xlsx@d20275b sheets 3,4; SG2002 TRM v1.02 Table 3.2; vendor fip.bin U-Boot; see wiring-notes.md	D0
+22	EMMC_DAT1 (GP17, XGPIOA[24])	A	24	in	0x03001060	0x3	0x03020000	60	rising-edge	0V (intended: follows out)	UNVERIFIED ON BOARD (no mux readback or measurement); duo-256m-v1.01-schematic.pdf PDF p5 (J3, U4C); 04_SG2002_PINOUT.xlsx@d20275b sheets 3,4; SG2002 TRM v1.02 Table 3.2; vendor fip.bin U-Boot; see wiring-notes.md	D1
