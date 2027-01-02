@@ -39,11 +39,11 @@ R0,R1,R2,R3,R4,R5,R6,RA	L0,L1	M6	irqoff	ist,chan	chan-load	1000000	+i	yes	-
 TX	L0,L1	M6	irqoff	-	-	-	-	no	ThreadX has no interrupts-off counters
 TX,R0,R1,R2,R3,R4,R5,R6,RA	L1	M6	event24-intervals	-	-	-	-	no	the Thread-Metric tests leave a lowest-priority spinner no time
 TX,R0,R1,R2,R3,R4,R5,R6,RA	L2	M6	-	-	-	-	-	no	L2 is defined for RTMux path chan only
-TX,TX100	L0	M7	spin	count,cycles	m7-spin	-	plain	yes	-
+TX,TX100,TXM	L0	M7	spin	count,cycles	m7-spin	-	plain	yes	-
 R0,R1,R2,R3,R4,R5,R6,RA	L0	M7	spin	count	tickless-active	-	plain	yes	-
 R0,R1,R2,R3,R4,R5,R6,RA	L0	M7	spin	cycles	tickless-active	-	+i	yes	-
-TX,TX100,R0,R1,R2,R3,R4,R5,R6,RA	L1	M7	-	-	-	-	-	no	the measured thread is itself a highest-priority spinner
-TX,TX100,R0,R1,R2,R3,R4,R5,R6,RA	L2	M7	-	-	-	-	-	no	L2 is defined for RTMux path chan only
+TX,TX100,TXM,R0,R1,R2,R3,R4,R5,R6,RA	L1	M7	-	-	-	-	-	no	the measured thread is itself a highest-priority spinner
+TX,TX100,TXM,R0,R1,R2,R3,R4,R5,R6,RA	L2	M7	-	-	-	-	-	no	L2 is defined for RTMux path chan only
 TX100	L0,L1,L2	M2	-	-	-	-	-	no	TX100 is run for M1 and M7
 TXnc	L0,L1,L2	M2	-	-	-	-	-	no	TXnc is run for M1
 TXM	L2	M2	-	-	-	-	-	no	L2 is defined for RTMux path chan only
@@ -64,5 +64,4 @@ TXnc	L0,L1,L2	M6	-	-	-	-	-	no	TXnc is run for M1
 TXM	L0,L1,L2	M6	-	-	-	-	-	no	the fixtures are not built as modules yet (task J)
 R0x	L0,L1,L2	M6	-	-	-	-	-	no	R0x is run for M1 and M5
 TXnc	L0,L1,L2	M7	-	-	-	-	-	no	TXnc is run for M1
-TXM	L0,L1,L2	M7	-	-	-	-	-	no	the fixtures are not built as modules yet (task J)
 R0x	L0,L1,L2	M7	-	-	-	-	-	no	R0x is run for M1 and M5
