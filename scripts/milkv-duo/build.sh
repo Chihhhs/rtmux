@@ -23,9 +23,11 @@ usage: $0 --config <name> [--jobs <n>] [--print-config]
 RTMux images hold the Thread-Metric tests when TM_ROOT has them.
   THREADX_ROOT (../threadx)  TM_ROOT (../thread-metric-benchmark)
   EVIDENCE (docs/evidence/milkv-duo)
+  CROSS_COMPILE (riscv-none-elf-)  one compiler for RTMux, ThreadX and the tests
 
 Images go to build/milkv-duo/images/<name>/. Your .config is put back at the end.
-Exit status: 0 built, 2 unknown configuration, missing option or failed build.
+Exit status: 0 built, 2 unknown configuration, missing option or compiler, or
+failed build.
 EOF
 }
 
@@ -72,9 +74,16 @@ info() # <build>
     echo "rtmux=$(rev .)"
     echo "threadx=$(rev "$threadx")"
     echo "thread-metric=$(rev "$tm")"
-    echo "compiler=$("${CROSS_COMPILE:-riscv-none-elf-}gcc" --version | head -n 1)"
+    echo "compiler=$compiler"
     echo "config_sha256=$(sha256sum "$img/config" | cut -d' ' -f1)"
 }
+# The ThreadX makefiles have other defaults, and Thread-Metric's takes CC and AR from
+# the environment: what is recorded here has to be what they use.
+CROSS_COMPILE=${CROSS_COMPILE:-riscv-none-elf-}
+export CROSS_COMPILE
+unset CC AR
+compiler=$("${CROSS_COMPILE}gcc" --version 2>/dev/null | head -n 1)
+[ -n "$compiler" ] || [ $print = 1 ] || die "no compiler ${CROSS_COMPILE}gcc; set CROSS_COMPILE"
 img=build/milkv-duo/images/$name
 case $name in
 TX | TX100 | TXnc | TXM | TX+t | TXM+t)
@@ -153,6 +162,6 @@ cp "$kernel" "$img/kernel.bin"
 cp "$out/arch/riscv/rtmux-kernel" "$img/kernel.elf"
 cp "$out/initramfs.cpio" "$img/initramfs.cpio"
 cp .config "$img/config"
-"${CROSS_COMPILE:-riscv-none-elf-}nm" -n "$img/kernel.elf" >"$img/kernel.map"
+"${CROSS_COMPILE}nm" -n "$img/kernel.elf" >"$img/kernel.map"
 info "$sum" >"$img/build.txt"
 echo "build: $img (kernel $sum)"

@@ -7,6 +7,8 @@
 # Copy the images of build.sh to the SD card, one directory per configuration,
 # and write images.tsv there and beside the images, where run.sh reads it.
 # The build column is what a ThreadX image prints at boot; run.sh compares the two.
+# All of them must come from one compiler, or a comparison of two systems would also
+# be one of two compilers.
 # mksd.sh must have prepared the card: fip.bin and uEnv.txt come from it.
 set -eu
 
@@ -37,7 +39,7 @@ build_of() # <config> <image>: from the line that board.c prints
     LC_ALL=C tr '\0' '\n' <"$2" | LC_ALL=C sed -n "s/^image: config=$1 build=\([!-~]*\)\$/\1/p"
 }
 printf 'config\tfile\tload\tsize\tsha256\tbuild\n' >"$tsv"
-dirty=
+dirty= compiler=
 row - fip.bin - "$mount/fip.bin"
 n=0
 for d in "$images"/*/; do
@@ -46,6 +48,9 @@ for d in "$images"/*/; do
     # The QEMU twins never go to the board.
     case $c in *-qemu | '*') continue ;; esac
     found=0
+    with=$(sed -n 's/^compiler=//p' "$d/build.txt" 2>/dev/null) || with=
+    [ -n "$with" ] || die "$d/build.txt names no compiler; build $c again"
+    [ "$with" = "${compiler:=$with}" ] || die "$c was built with $with, others with $compiler"
     mkdir -p "$mount/$c"
     for f in "$d"/*.bin "$d"/initramfs.cpio; do
         [ -f "$f" ] || continue

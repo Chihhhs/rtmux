@@ -257,6 +257,36 @@ def dry_run_order():
     return ok
 
 
+def one_compiler():
+    """build.sh without a compiler, and install-images.sh with two of them."""
+    def sh(script, *args, **env):
+        r = subprocess.run([os.path.join(HERE, script), *args], env=dict(os.environ, **env),
+                           capture_output=True, text=True)
+        return r.returncode, r.stdout + r.stderr
+
+    with tempfile.TemporaryDirectory() as tmp:
+        code, text = sh("build.sh", "--config", "R0", CROSS_COMPILE=tmp + "/none-")
+        ok = code == 2 and "no compiler" in text
+        os.mkdir(tmp + "/card")
+        for f in ("fip.bin", "uEnv.txt"):
+            open(f"{tmp}/card/{f}", "w").close()
+        for c in ("R0", "R0x"):
+            os.makedirs(f"{tmp}/img/{c}")
+            with open(f"{tmp}/img/{c}/kernel.bin", "w") as f:
+                f.write(c)
+        for a, b, want, say in (("gcc 1", "gcc 1", 0, "2 configuration(s)"),
+                                ("gcc 1", "gcc 2", 2, "built with gcc 2"),
+                                ("gcc 1", "", 2, "names no compiler")):
+            for c, x in (("R0", a), ("R0x", b)):
+                with open(f"{tmp}/img/{c}/build.txt", "w") as f:
+                    f.write(f"config={c}\ncompiler={x}\n")
+            code, out = sh("install-images.sh", "--images", tmp + "/img", "--mount", tmp + "/card")
+            ok = ok and code == want and say in out
+            text += out
+    print(f"{'ok  ' if ok else 'FAIL'} one compiler" + ("" if ok else "\n" + text))
+    return ok
+
+
 TX = ("--config", "TX", "--mode", "tm-basic")
 TXM = ("--config", "TXM", "--mode")
 
@@ -293,6 +323,7 @@ def main():
         case("status rows", 0, "pass", boots=2, extra=("--mode", "tm-port-test")),
         case("test pins", 0, "pass", extra=("--mode", "tm-interrupt-preemption")),
         dry_run_order(),
+        one_compiler(),
     ]
     print(f"run-test: {'PASS' if all(ok) else 'FAIL'} ({sum(ok)}/{len(ok)})")
     return 0 if all(ok) else 1
