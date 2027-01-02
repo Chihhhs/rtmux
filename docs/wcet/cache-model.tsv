@@ -1,0 +1,12 @@
+# What fetch.py has to know of the processor beside the shape of its cache. `unknown` is the
+# safe value: the rules that need the property are not used. The source of an unknown row says
+# what was read so far and what is missing. RTL is the public openC906 source, commit b0c06eb1;
+# the SG2002 can be configured in another way, so reading it is no evidence for the board.
+property	value	evidence_id	source
+icache_isolated	unknown	-	RTL: a next-line prefetch can fill the instruction cache when cp0_ifu_icache_pref_en is set. Needed: the value of that bit as the firmware leaves it, or a test on the board
+icache_replacement	unknown	-	RTL: 2 ways and one bit a set that toggles at each fill (aq_ifu_icache.v:542-551, 742, 833), which is fifo. Needed: a test on the board that tells fifo from random
+fetch_ahead_lines	unknown	-	RTL: a refill that was started on a wrong path still completes into the cache. Needed: how many lines can be requested before a branch resolves
+fetch_stray_lines	unknown	-	As fetch_ahead_lines, for a wrong target of a return or an indirect jump
+itlb_keeps_page	unknown	-	RTL: the instruction side has its own 10-entry micro-TLB (aq_mmu_utlb_top.v:252, 309). Needed: that a data access or a refill of the joint TLB drops no entry of it
+icache_blocking	unknown	-	RTL: the cache is read only when no refill is under way (icache_rd_req, aq_ifu_icache.v:522). Needed: that the core of the board does the same
+time_untrapped	unknown	-	RTL: cp0 has the CSR time (aq_cp0_regs.v:1677). Needed: that mcounteren.TM is set by the firmware of the board, or csr:time of task K, which a trap makes many times slower than csr:cycle

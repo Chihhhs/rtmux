@@ -9,6 +9,7 @@ missing or cannot be used. A line of a table that starts with # is a comment.
 """
 
 import csv
+import fractions
 import hashlib
 import math
 import re
@@ -88,6 +89,16 @@ def loaded_sha(path, build_id=""):
     return h.hexdigest()
 
 
+def allocated(path):
+    """The bytes of each loaded segment of an ELF file."""
+    with open(path, "rb") as f:
+        d = f.read()
+    off, = struct.unpack_from("<Q", d, 32)
+    size, n = struct.unpack_from("<2H", d, 54)
+    heads = [struct.unpack_from("<2I6Q", d, off + k * size) for k in range(n)]
+    return [d[h[2]:h[2] + h[5]] for h in heads if h[0] == 1]
+
+
 def number(s, what):
     try:
         x = float(s)
@@ -98,7 +109,29 @@ def number(s, what):
     return int(x) if x == int(x) else x
 
 
+def exact(s, what):
+    """The value that a table writes, without the rounding of a float.
+
+    A float stands for the shortest decimal that gives it, which is what was written.
+    """
+    try:
+        if "/" in str(s) and not isinstance(s, fractions.Fraction):
+            raise ValueError
+        x = fractions.Fraction(s if isinstance(s, (int, fractions.Fraction)) else str(s).strip())
+    except (ValueError, ZeroDivisionError) as e:
+        raise Invalid(f"{what}: {s!r} is not a number") from e
+    return int(x) if x.denominator == 1 else x
+
+
+PLACES = 6  # of a cycle, in what show() writes of an exact value
+
+
 def show(x):
+    """How a table writes x. A Fraction is an exact cost or bound: it is rounded up."""
+    if isinstance(x, fractions.Fraction):
+        n = math.ceil(x * 10 ** PLACES)
+        text = f"{'-' * (n < 0)}{abs(n) // 10 ** PLACES}.{abs(n) % 10 ** PLACES:0{PLACES}d}"
+        return text.rstrip("0").rstrip(".")
     if isinstance(x, float):
         return str(int(x)) if x == int(x) else f"{x:.6g}"
     return str(x)

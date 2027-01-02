@@ -8,7 +8,7 @@
 usage: gen-tables.py --build <build dir> [--out docs/wcet] [--judgements paths.toml]
                      [--check [--exact]]
 
-Writes paths.tsv, loops.tsv, excluded.tsv, indirect.tsv, params.tsv and loops.md. Addresses,
+Writes paths.tsv, loops.tsv, excluded.tsv, indirect.tsv, sites.tsv, params.tsv and loops.md. Addresses,
 hold exits, SHA-256 values and coverage counts come from the ELF files of <build
 dir> (build/milkv-duo); what a person has to judge is in paths.toml, keyed by
 function, source line and the text of that line.
@@ -40,6 +40,10 @@ How a judgement finds its address:
   count     the instructions of function `in` that belong to a line of `lines`,
             also those inlined there: how often each runs in one call of it
   indirect  the indirect jump that belongs to file:line
+  site      the access to a device on file:line, in every copy of the line: its stores, and
+            with `reads` its last load, after those that fetch the address. A line of
+            `file` that matches the pattern of [device] has to be a site, or be listed
+            there as `elsewhere`, which fails once a path meets it
   never     a function or a call that does not run; the branches that lead
             nowhere else are excluded (class Never)
 Interrupts-off windows are not listed by a person. Every instruction that can
@@ -69,12 +73,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SIE = "sstatus"
 PATHS = ("config", "build", "path", "segment", "endpoint", "lock_class", "entry", "exit",
-         "elf", "sha256", "loaded_sha256", "load", "irq", "symbol", "source")
+         "elf", "sha256", "loaded_sha256", "load", "irq", "symbol", "source", "lock_number",
+         "stops", "ways", "rests")
 LOOPS = ("elf", "address", "bound", "source", "evidence_file", "evidence_id", "status",
          "kind", "paths", "symbol")
 EXCLUDED = ("elf", "address", "excluded", "source", "evidence_id", "status", "paths",
             "symbol")
 INDIRECT = ("elf", "address", "targets", "source", "evidence_id")
+SITES = ("elf", "address", "class", "source", "symbol")
 PARAMS = ("load", "name", "value", "source", "evidence_id")
 
 
@@ -219,11 +225,27 @@ class Image:
 class Finder(ipath.Paths):
     """ipath's search; a loop or an indirect jump without an entry is noted, not fatal."""
 
-    def __init__(self, elf, targets, regions=(), cuts=None, totals=None):
-        self.unknown, self.kept = set(), {}
-        super().__init__(elf, Unit(), {}, targets, {}, {}, dict.fromkeys(regions, (1, "-")), cuts,
-                         totals)
-        self.plain = Finder(elf, targets) if cuts else None
+    def __init__(self, elf, targets, regions=(), cuts=None, totals=None, stops=(), ways=None):
+        self.unknown, self.kept, self.met = set(), {}, set()
+        regions = dict.fromkeys(regions, (1, "-"))
+        super().__init__(elf, Unit(), {}, targets, {}, {}, regions, cuts, totals, stops=stops,
+                         ways=ways)
+        self.plain = Finder(elf, targets, stops=stops, ways=ways) if cuts else None
+        # ipath.py itself, with every loop bounded: it has the last word, as an
+        # unknown target can lead anywhere, also from code off the path.
+        self.strict = ipath.Paths(elf, Unit(), Once(), targets, {}, {}, regions, cuts, totals,
+                                  stops=stops, ways=ways)
+
+    def narrowed(self, stops, ways):
+        """The same search, for runs that end behind stops and whose branches go these ways."""
+        out = Finder(self.elf, self.targets, self.regions, self.cuts, self.totals, stops,
+                     dict(ways))
+        # what one instruction does is the same for all of them
+        for x, y in (out, self), (out.strict, self.strict), (out.plain, self.plain):
+            if x and y:
+                x.flows = y.flows
+        out.unknown = self.unknown
+        return out
 
     def forget(self):
         super().forget()
@@ -287,6 +309,7 @@ class Finder(ipath.Paths):
         return a in self.unknown
 
     def weight(self, i):  # asked for live code only
+        self.met.add(i.addr)
         if i.addr in self.unknown:
             self.missing.add(i.addr)
         return super().weight(i)
@@ -400,19 +423,138 @@ class Window:
 
     def __init__(self, im, depth, finder):
         self.im, self.ins, self.depth, self.p = im, im.elf.insns, depth, finder
-        self.memo, self.active, self.assumed = {}, set(), set()
+        self.off = im.elf.irq_off_sites()
+        self.memo, self.active, self.assumed = {}, [], set()
+        self.leans = collections.defaultdict(set)  # {call: unfinished ones that it came to}
+        self.ups = {}  # {(function, depth): what above() says}
+        self.on = set()  # where a walk may go on with interrupts on, or got lost
+
+    def outermost(self, pointers, traps):
+        """Which instructions that turn interrupts off can run while they are on.
+
+        Only these begin a window. Any other one runs with interrupts off already, so
+        the window that turned them off goes on through it and its rows cover it.
+
+        The set is the least one that is closed under this. Interrupts can be on where a
+        function begins whose address is a value anywhere or that nobody calls, but for a
+        trap vector; behind an instruction that can run with them on; in and behind what
+        that one calls; and behind whatever ends a walk that began at one of the results. A
+        walk that loses its way (a jump or a depth that is not known, recursion) makes the
+        rest count as on. So what is left out of the set is left out because of the code
+        alone: the excluded branches are not used. Assumed, as for every walk: a store
+        through a pointer that is not known does not write the depth byte.
+        """
+        out, seen = set(), set()
+        queue = [f for f in self.im.starts if f not in traps and (
+            f in pointers or not any(self.callers[f]))]
+        for f in traps:  # an exception can come with a lock held
+            for depth in range(self.DEEP):
+                self.walk(f, depth, {"sp": ("sp", 0)})
+        while queue or self.on - seen:
+            a = queue.pop() if queue else (self.on - seen).pop()
+            if a in seen or a not in self.ins:
+                continue
+            seen.add(a)
+            i = self.ins[a]
+            nxt, calls, _ = self.p.flow(i)
+            if a in self.off:
+                out.add(a)
+                regs = self.before(a)
+                self.step(i, regs, 0, True)
+                self.walk(a + i.size, 0, regs)
+                if i.op == "csrrci":
+                    continue
+            queue += [*nxt, *calls]
+            if a in self.p.unknown:
+                queue += self.lost(a)
+        return out
+
+    def lost(self, a):
+        """Where a jump or a call without known targets can go on in its function."""
+        i = self.ins[a]
+        return [a + i.size] if i.op == "jalr" and i.args[0] != "zero" else self.im.within(
+            self.im.start(a))
 
     def run(self, at, trap=False):
-        """(the addresses behind what turns interrupts on, why not all, excluded branches)"""
+        """([(entry, what turns interrupts on)], why not all, excluded branches)
+
+        A window that returns to its caller with interrupts off goes on behind every call
+        of the function, and so on up. Then the entry is the call, as a way from there
+        through the function contains the window.
+        """
         if trap:
-            ends, _, why, met = self.walk(at, 0, {"sp": ("sp", 0)})
-            return sorted(ends, key=str), sorted(why), met
+            ends, _, why, met, ways = self.walk(at, 0, {"sp": ("sp", 0)})
+            return [(at, ends, self.one(ways))], sorted(why), met
         regs = self.before(at)
         self.step(self.ins[at], regs, 0, True)
-        ends, back, why, met = self.walk(at + self.ins[at].size, 0, regs)
-        if back:
-            why |= {"it returns to its caller with interrupts off"}
-        return sorted(ends, key=str), sorted(why), met
+        ends, back, why, met, ways = self.walk(at + self.ins[at].size, 0, regs)
+        holds, seen = [(at, ends, self.one(ways))], set()
+        queue = [(self.im.start(at), d) for d in back]
+        while queue:
+            f, d = queue.pop()
+            if (f, d) in seen:
+                continue
+            seen.add((f, d))
+            more, lost, cuts, back = self.above(f, d)
+            if lost:  # what the other callers do cannot close it any more
+                why.add("it returns to its caller with interrupts off" + lost)
+                break
+            holds += more
+            met |= cuts
+            queue += back
+        return holds, sorted(why), met
+
+    @staticmethod
+    def one(ways, without=()):
+        """The branches that went one way only, whenever a walk came to them."""
+        return frozenset((a, *to) for a, to in ways.items() if len(to) == 1 and a not in without)
+
+    def above(self, f, depth):
+        """What follows when f returns at this depth with interrupts off, for each call.
+
+        ([(the call, what turns interrupts on, the ways of its branches)], why it is not known or "", excluded
+        branches, [(the caller, depth)] of those that return with interrupts off, too)
+        """
+        if (f, depth) in self.ups:
+            return self.ups[f, depth]
+        calls, tails = self.callers[f]
+        holds, lost, met = [], "", set()
+        back = [(self.im.start(a), depth) for a in tails]
+        if f in self.taken:
+            lost = f"; `{self.im.elf.names[f]}` can be called through a pointer"
+        inside = set() if lost else set().union(*(self.p.walk(g) for g in self.p.closure(f)))
+        for a in () if lost else sorted(calls):
+            ends, up, w, cuts, ways = self.walk(a + self.ins[a].size, depth, {"sp": ("sp", 0)})
+            if w:
+                lost = f"; the call at {where(self.im, a)}: {min(w)}"
+            elif any(x == "sret" or x in inside for x in ends):
+                # the way from the call could end there before the window begins
+                lost = f"; it ends behind the call at {where(self.im, a)} in code that is shared"
+            if lost:
+                break
+            # the function itself also runs from its start here, where other ways are open
+            holds.append((a, ends, self.one(ways, inside)))
+            met |= cuts
+            back += [(self.im.start(a), x) for x in up]
+        self.ups[f, depth] = holds, lost, met, back
+        return self.ups[f, depth]
+
+    def index(self, pointers):
+        """Who calls and who jumps to each function, and whose address is a value."""
+        self.callers = collections.defaultdict(lambda: (set(), set()))
+        starts = set(self.im.starts)
+        for a, i in self.ins.items():
+            nxt, calls, _ = self.p.flow(i)
+            for c in calls:
+                self.callers[c][0].add(a)
+            for n in nxt:
+                if n in starts and self.im.start(a) != n and n != a + i.size:
+                    self.callers[n][1].add(a)
+                elif n in starts and n == a + i.size:  # it runs on into the next symbol
+                    self.callers[n][1].add(a)
+                elif self.im.start(n) != self.im.start(a):  # into the middle of a function
+                    self.callers[self.im.start(n)][1].add(a)
+        self.taken = starts & pointers
 
     def before(self, at):
         """What registers and stack slots hold when the window begins.
@@ -444,24 +586,43 @@ class Window:
 
     def call(self, f, depth):
         """The same for a callee, and the depths it returns with."""
-        if (f, depth) not in self.memo:
-            if (f, depth) in self.active:
-                self.assumed.add((f, depth))  # checked when the outer one is done
-                return set(), {depth}, set(), set()
-            self.active.add((f, depth))
+        key = f, depth
+        if key in self.active:
+            self.assumed.add(key)  # checked when the outer one is done
+            self.lean([key])
+            return set(), {depth}, set(), set(), {}
+        if key not in self.memo:
+            self.active.append(key)
             before = set(self.memo)
             got = self.walk(f, depth, {"sp": ("sp", 0)})
-            self.active.discard((f, depth))
-            if (f, depth) in self.assumed and got[1] - {depth}:
+            self.active.pop()
+            if key in self.assumed and got[1] - {depth}:
                 # what was found inside on the wrong assumption is no longer clean
                 why = f"recursion that changes the nesting depth in `{self.im.elf.names[f]}`"
                 for x in [got] + [self.memo[k] for k in self.memo.keys() - before]:
                     x[2].add(why)
-            self.memo[f, depth] = got
+            self.memo[key] = got
+            for k, on in self.leans.items():
+                if key in on and k != key:  # what it got from this one was not there yet
+                    on.remove(key)
+                    for x, y in zip(self.memo[k], got, strict=True):
+                        if x is self.memo[k][4]:
+                            for b, to in y.items():
+                                x.setdefault(b, set()).update(to)
+                        elif x is not self.memo[k][1]:
+                            x |= y
+            self.leans[key].discard(key)
+        self.lean(self.leans[key])
         return self.memo[f, depth]
 
+    def lean(self, keys):
+        """Every call that began after one of these, not finished itself, came to it."""
+        for key in list(keys):
+            for k in self.active[self.active.index(key) + 1:]:
+                self.leans[k].add(key)
+
     def walk(self, start, depth, regs):
-        ends, back, why, met = set(), set(), set(), set()
+        ends, back, why, met, ways = set(), set(), set(), set(), {}
         states, queue = {(start, depth): regs}, [(start, depth)]
 
         def go(a, d, new):
@@ -483,7 +644,8 @@ class Window:
                     i.args[2] != "zero":
                 if not (int(i.args[2], 0) & 2 if i.op.endswith("i") else self.known_on(i, regs)):
                     why.add(f"sstatus gets a value that is not known at {where(self.im, a)}")
-                ends.add(a + i.size)
+                ends.add(a)
+                self.on.add(a + i.size)
                 continue
             if i.op == "sret":
                 ends.add("sret")
@@ -491,13 +653,19 @@ class Window:
             nxt, calls, leaves = self.p.flow(i)
             if a in self.p.unknown:
                 why.add(f"indirect jump without a target set at {where(self.im, a)}")
+                self.on.update(self.lost(a))
             if leaves:
                 back.add(d)
             if calls:
                 for c in calls:
                     if not self.p.can_return(c) and not self.p.can_reach(c, "sret"):
                         continue  # a crash
-                    e, after, w, cuts = self.call(c, d)
+                    circle = (c, d) in self.active
+                    e, after, w, cuts, more = self.call(c, d)
+                    for b, to in more.items():
+                        ways.setdefault(b, set()).update(to)
+                    if e or circle or any(x.startswith("recursion") for x in w):
+                        self.on.update(nxt)
                     ends |= e
                     why |= w
                     met |= cuts
@@ -510,17 +678,22 @@ class Window:
             if i.op in ipath.BRANCH:
                 if a in self.p.cuts:
                     met.add(a)
+                both = len(set(nxt)) == 2
                 nxt = [n for n in self.choose(i, regs) if n in nxt]
+                if both:
+                    ways.setdefault(a, set()).update(nxt)
             new = self.step(i, regs, d, False)
             if new is None:
                 why.add(f"the nesting depth is not known at {where(self.im, a)}")
+                self.on.update(nxt)
                 continue
             if new > self.DEEP:
                 why.add(f"the nesting depth leaves 0 to {self.DEEP} at {where(self.im, a)}")
+                self.on.update(nxt)
                 continue
             for n in nxt:
                 go(n, new, regs)
-        return ends, back, why, met
+        return ends, back, why, met, ways
 
     def known_on(self, i, regs):
         v = regs.get(i.args[2])
@@ -653,10 +826,14 @@ class Tables:
         self.data = self.k.data_symbols()
         self.assumed = {x["id"]: x for x in j["assumption"]}
         self.ids = collections.Counter()
+        self.inside = []  # what turns interrupts off while they are off
         self.paths, self.found = [], {n: {} for n in self.images}
         self.used_cuts = collections.defaultdict(set)
         self.used_to = {n: set() for n in self.images}
-        self.finders, self.never = {}, {}
+        self.finders, self.never, self.narrow = {}, {}, {}
+        self.sized, self.bounded = {}, set()  # loops over a length, and those with a bound
+        self.before = {}  # what reaching() and constant() found, for a number of targets
+        self.numbers = self.lock_numbers(*j["lock_class"]["numbers"])
 
     def fail(self, s):
         self.bad.append(s)
@@ -668,6 +845,88 @@ class Tables:
             self.ids[i] += 1
         if e.get("status", "Asserted") != "Asserted":
             self.fail(f"{what}: only Asserted is supported, no proof is run here")
+
+    def lock_numbers(self, f, enum):
+        """{class: its number} from the enum, which a measurement prints as a number."""
+        text = re.sub(r"/\*.*?\*/", "", "\n".join(self.src.lines(f)), flags=re.S)
+        m = re.search(rf"enum {enum} \{{(.*?)\}}", text, re.S)
+        names = [x.strip() for x in m[1].split(",") if x.strip()] if m else []
+        if not names or not names[0].endswith("= 0") or any("=" in x for x in names[1:]):
+            raise t.Failed(f"{f}: enum {enum} does not count from 0")
+        return {x.partition(" ")[0].removeprefix("LOCK_CLASS_"): n for n, x in enumerate(names)}
+
+    def sites(self):
+        """Rows for the instructions that access a device."""
+        out = []
+        for d in self.j["device"]:
+            im, f = self.images[d.get("elf", "kernel")], d["file"]
+            im.load_lines(im.elf.insns)
+            code = collections.defaultdict(lambda: collections.defaultdict(list))
+            for a in im.order:
+                for g, n in {x[1:] for x in im.lines(a)}:
+                    if g == f:  # apart for every chain of calls that it was inlined through
+                        code[n][im.start(a), im.lines(a)[-1]].append(a)
+            sites = {e["line"]: e for e in d["site"]}
+            for n, text in enumerate(self.src.lines(f), 1):
+                if re.search(d["pattern"], text) and not text.startswith("#") and \
+                        n not in sites and n not in d["elsewhere"]:
+                    self.fail(f"{f}:{n}: a device access that is no site")
+            for n in d["elsewhere"]:
+                if not re.search(d["pattern"], self.src.lines(f)[n - 1]):
+                    self.fail(f"{f}:{n}: no device access")
+                met = {a for (image, *_), s in [*self.finders.items(), *self.narrow.items()]
+                       if self.images[image] is im
+                       for a in s.met}
+                if any(a in met for x in code[n].values() for a in x):
+                    self.fail(f"{f}:{n}: a device access on a path that is no site")
+            for n, e in sorted(sites.items()):
+                self.src.check(f, n, e["text"])
+                if not code[n]:
+                    self.fail(f"{f}:{n}: the device access has no code")
+                for at in code[n].values():
+                    ops = {x: [a for a in at if im.elf.insns[a].op in y] for x, y in (
+                        ("load", ipath.LOAD), ("store", ipath.STORE))}
+                    got = ops["store"] + (ops["load"][-1:] if e.get("reads") else [])
+                    if len(got) != e.get("reads", 0) + e.get("writes", 0):
+                        self.fail(f"{f}:{n}: {len(got)} accesses in {where(im, at[0])}")
+                    out += [dict(elf=im.elf.name, address=f"{a:x}", source=f"{f}:{n}",
+                                 symbol=im.name(a), **{"class": e["class"]}) for a in sorted(got)]
+        for x in self.j["build"]["device_tests"]:
+            self.src.check(*x)
+        # A driver that [[device]] does not list: its function reads where the device is.
+        for name in self.j["build"]["device_base"]:
+            im = self.images["kernel"]
+            held = {im.start(int(x["address"], 16)) for x in out if x["elf"] == im.elf.name}
+            met = {a for (image, *_), s in [*self.finders.items(), *self.narrow.items()]
+                       if self.images[image] is im
+                   for a in s.met}
+            users = self.refers(im, im.data_symbols()[name])
+            if not users:
+                self.fail(f"no code reads {name}")
+            tests = {tuple(x[:2]) for x in self.j["build"]["device_tests"]}
+            for a in sorted(users & met):
+                if im.start(a) not in held and not any(x[1:] in tests for x in im.lines(a)):
+                    self.fail(f"{im.name(a)} on a path reads {name} and has no site")
+        return out
+
+    @staticmethod
+    def refers(im, to):
+        """The auipc instructions that form the address `to` with one of the next 8."""
+        out = set()
+        for n, a in enumerate(im.order):
+            i = im.elf.insns[a]
+            if i.op != "auipc":
+                continue
+            hi = (int(i.args[1], 0) ^ 0x80000) - 0x80000 << 12
+            for b in im.order[n + 1:n + 9]:
+                x = im.elf.insns[b]
+                m = re.fullmatch(rf"(-?\d+)\({i.args[0]}\)", x.args[-1]) or \
+                    x.op == "addi" and x.args[1] == i.args[0] and re.match(r"(-?\d+)", x.args[2])
+                if m and (a + hi + int(m[1])) % 2 ** 64 == to:
+                    out.add(a)
+                if x.args[0] == i.args[0] and x.op not in ipath.STORE:
+                    break  # another value
+        return out
 
     # ---- indirect jumps
 
@@ -683,8 +942,72 @@ class Tables:
                 for a in at:
                     e["_at"][a] = self.arms(im, a, e.get("cases")) if e.get("table") else \
                         [self.symbol(im, x) for x in e["targets"]], f"{f}:{n}"
+            if "pointer" in e or e.get("table") == "all":
+                self.many(im, e)
             im.targets.update({a: to for a, (to, _) in e["_at"].items()})
             self.evidence(e, f"indirect {e['why']}")
+
+    def many(self, im, e):
+        """Every jump of the image that no entry before this one names and that goes
+
+        through the variable `pointer`, which has one value: a function, or the structure
+        that the function `init` fills and whose fields have one value each; or
+        for table = "all", to an entry of a jump table that can be read.
+        """
+        p = Finder(im.elf, im.targets)
+        at = [a for a in im.order if im.elf.insns[a].op in ("jalr", "jr") and p.unresolved(a)]
+        im.load_lines(at)
+        if "pointer" in e:
+            var = im.data_symbols()[e["pointer"]]
+            fields = self.fields(im, e["init"], var) if "init" in e else {}
+        for a in at:
+            if "pointer" not in e:
+                try:
+                    to = sorted(set(self.jump_table(im, a)[0]))
+                except t.Failed:
+                    continue
+            else:
+                off = self.loaded(im, a, im.elf.insns[a].args[-1].partition("(")[2][:-1], var,
+                                  "init" in e)
+                if off is None:
+                    continue
+                if "init" in e and off not in fields:
+                    self.fail(f"{im.name(a)}: {e['init']} does not set field {off}")
+                    continue
+                to = [fields[off]] if "init" in e else [self.symbol(im, x) for x in e["targets"]]
+            e["_at"][a] = to, where(im, a)
+        if not e["_at"]:
+            self.fail(f"indirect {e['why']}: no jump")
+
+    def loaded(self, im, at, reg, var, field):
+        """The field of *var, or 0 for var itself, that reg holds at a jump; else None."""
+        ins, got = im.elf.insns, set()
+        for d in self.reaching(im, at, reg):
+            m = d and ins[d].op == "ld" and re.fullmatch(r"(-?\d+)\((\w+)\)", ins[d].args[1])
+            if not m:
+                return None
+            if field:
+                got.add(int(m[1]) if self.loaded(im, d, m[2], var, False) == 0 else None)
+            else:
+                base = self.constant(im, d, m[2])
+                got.add(0 if base is not None and (base + int(m[1])) % 2 ** 64 == var else None)
+        return got.pop() if len(got) == 1 else None
+
+    def fields(self, im, init, var):
+        """{offset: function} of what init stores into the structure at variable var."""
+        out = {}
+        for a in im.within(self.symbol(im, init)):
+            i = im.elf.insns[a]
+            to = self.constant(im, a, i.args[0]) if i.op == "sd" else None
+            if to is None or to % 2 ** 64 not in im.elf.names:
+                continue
+            off, _, base = i.args[1][:-1].partition("(")
+            if self.loaded(im, a, base, var, False) != 0:
+                continue
+            if int(off) in out:
+                raise t.Failed(f"{init} sets field {off} twice")
+            out[int(off)] = to % 2 ** 64
+        return out
 
     def jumps(self, im, fn, f, n, text):
         """The indirect jumps of function fn that belong to a source line."""
@@ -729,12 +1052,7 @@ class Tables:
                 cuts = v.cuts if v else None
                 totals = {self.anchor(im, e["at"]): (1, "-") for e in self.j.get("total", [])
                           if e.get("elf", "kernel") == n}
-                f = Finder(im.elf, im.targets, regions, cuts, totals)
-                # ipath.py itself, with every loop bounded: it has the last word, as an
-                # unknown target can lead anywhere, also from code off the path.
-                f.strict = ipath.Paths(im.elf, Unit(), Once(), im.targets, {}, {},
-                                       dict.fromkeys(regions, (1, "-")), cuts, totals)
-                same[key] = v, f
+                same[key] = v, Finder(im.elf, im.targets, regions, cuts, totals)
             self.never[n, s], self.finders[n, s] = same[key]
 
     def live(self, said):
@@ -751,6 +1069,22 @@ class Tables:
                 im.targets[a] = [x for x in to if x not in out]
                 e["_at"][a] = im.targets[a], at
             e["id"] = ",".join(sorted(ids))
+
+    @staticmethod
+    def pointers(im):
+        """Every value that code forms with auipc or data holds, whatever it is for."""
+        out, regs = set(), {}
+        for a in im.order:
+            i = im.elf.insns[a]
+            if a in im.elf.names or i.op in ipath.BRANCH or i.op in ("jal", "jalr", "jr", "j"):
+                regs = {} if a in im.elf.names else regs
+            if i.op == "auipc":
+                regs[i.args[0]] = a + ((int(i.args[1], 0) ^ 0x80000) - 0x80000 << 12)
+            elif i.op == "addi" and i.args[-2] in regs:
+                out.add((regs[i.args[-2]] + int(i.args[-1], 0)) % 2 ** 64)
+        for data in t.allocated(im.path):
+            out.update(x[0] for x in struct.iter_unpack("<Q", data[:len(data) // 8 * 8]))
+        return out
 
     def symbol(self, im, s):
         got = im.elf.symbols.get(s, [])
@@ -770,8 +1104,14 @@ class Tables:
         None unless every definition that reaches at gives the same constant. A spilled
         value is that of every store to its slot.
         """
+        key = im.path, len(im.targets), at, reg, depth
+        if key not in self.before:
+            self.before[key] = self.trace(im, at, reg, depth)
+        return self.before[key]
+
+    def trace(self, im, at, reg, depth):
         ins, got = im.elf.insns, set()
-        f = [x for x in ins if im.start(x) == im.start(at)]
+        f = im.within(im.start(at))
         for d in self.reaching(im, at, reg) if depth < 8 else {None}:
             i = ins.get(d)
             if i is None:
@@ -794,17 +1134,21 @@ class Tables:
 
         What no instruction leads to is an arm of a switch that is not read yet.
         """
-        ins, p = im.elf.insns, Finder(im.elf, im.targets)
-        f = [x for x in ins if im.start(x) == im.start(at)]
-        pred = collections.defaultdict(set)
-        for x in f:
-            nxt, to, _ = p.flow(ins[x])
-            for n in nxt if all(map(p.can_return, to)) else ():
-                pred[n].add(x)
-        jumps = {x for x in f if p.unresolved(x) and ins[x].args[0] == "zero"}
-        for x in f:
-            if not pred[x]:
-                pred[x] = jumps - {x}
+        ins, key = im.elf.insns, (im.path, im.start(at), len(im.targets))
+        if key not in self.before:
+            p = self.before.get((im.path, len(im.targets))) or Finder(im.elf, dict(im.targets))
+            self.before[im.path, len(im.targets)] = p
+            f, pred = im.within(im.start(at)), collections.defaultdict(set)
+            for x in f:
+                nxt, to, _ = p.flow(ins[x])
+                for n in nxt if all(map(p.can_return, to)) else ():
+                    pred[n].add(x)
+            jumps = {x for x in f if p.unresolved(x) and ins[x].args[0] == "zero"}
+            for x in f:
+                if not pred[x]:
+                    pred[x] = jumps - {x}
+            self.before[key] = p, pred
+        p, pred = self.before[key]
         defs, seen, queue = set(), set(), [at]
         while queue:
             x = queue.pop()
@@ -849,6 +1193,14 @@ class Tables:
         while len(back) < 5:
             back.append(im.elf.order[back[-1]])
         add2, lw, add1, sh = (ins[x] for x in back[1:])
+        while sh.op in ("auipc", "addi") and sh.args[0] in add1.args[1:]:  # the address
+            back[-1] = im.elf.order[back[-1]]
+            sh = ins[back[-1]]
+        if sh.op == "srli" and sh.args[2] == "0x1e":  # slli 32, srli 30: a 32-bit index
+            high = ins[im.elf.order[sh.addr]]
+            if high.op == "slli" and high.args[2] == "0x20" and high.args[0] == sh.args[1]:
+                back[-1] = high.addr
+                sh = high._replace(args=[sh.args[0], high.args[1], "0x2"])
         both = set(add1.args[1:]) & set(add2.args[1:]) - {add1.args[0]}
         if (add2.op, lw.op, add1.op, sh.op) != ("add", "lw", "add", "slli") or \
                 sh.args[2] != "0x2" or len(both) != 1:
@@ -864,10 +1216,8 @@ class Tables:
         start = self.constant(im, at, base)
         if None in sizes or start is None:
             raise t.Failed(f"{im.elf.where(at)}: jump table base or size not found")
-        value = {base: start, limit: sizes.pop()}
-        table = value[base] & (2 ** 64 - 1)
-        raw = read_memory(im.path, table, 4 * (value[limit] + 1))
-        offs = struct.unpack(f"<{value[limit] + 1}i", raw)
+        size, table = sizes.pop(), start & (2 ** 64 - 1)
+        offs = struct.unpack(f"<{size + 1}i", read_memory(im.path, table, 4 * (size + 1)))
         to = [(table + o) & (2 ** 64 - 1) for o in offs]
         if any(im.start(x) != lo or x not in ins for x in to):
             raise t.Failed(f"{im.elf.where(at)}: a jump table entry leaves the function")
@@ -900,40 +1250,69 @@ class Tables:
         k = self.k
         depth = self.data["pcpu_array"] + self.j["lock_class"]["depth_offset"]
         w, self.cover = Window(k, depth, self.finders["kernel", "irqoff"]), collections.defaultdict(list)
+        pointers = self.pointers(k)
+        w.index(pointers)
+        begins = self.outermost(k, depth, pointers)
+        self.callers = w.callers
         sites = {a: (f"{f}:{n}", c) for a, _, f, n, _, c in self.off_sites()}
         for a in sorted(k.elf.irq_off_sites()):
             if a not in sites:
                 sites[a] = where(k, a), None
         for a, (at, c) in sorted(sites.items()):
+            if a not in begins:
+                self.inside.append((at, k.name(a), c or "RAW"))
+                self.paths.append(self.complete(dict(
+                    path="irqoff", endpoint="irqoff", lock_class="RAW", irq="off",
+                    load=self.j["build"]["loads"], source=at, segment="hold", exit="-",
+                    entry="inside:interrupts are off already wherever this runs"), "kernel", a))
+                continue
             for lock in self.j["lock_class"]["callers"][at] if c == "(the caller's)" else \
                     [c or "RAW"]:
                 self.window(lock, a, at, *w.run(a))
         for e in self.j["window"]:
             a = self.anchor(k, e["entry"])
             if "open" in e:
-                self.window(e["class"], a, where(k, a), (), (e["open"],), ())
+                self.window(e["class"], a, where(k, a), [], (e["open"],), ())
             elif "exit" in e:
-                self.window(e["class"], a, where(k, a), (self.anchor(k, e["exit"]),), (), (),
-                            e.get("measured"))
+                self.window(e["class"], a, where(k, a), [], (), (), e.get("measured"),
+                            self.anchor(k, e["exit"]))
             else:
                 self.window(e["class"], a, where(k, a), *w.run(a, trap=True))
 
-    def window(self, lock, a, at, ends, why, met, measured=False):
+    def outermost(self, im, depth, pointers):
+        """Window.outermost, without the targets that only the measured paths have."""
+        few = {a for e in self.j["indirect"] if e.get("live") or e.get("measured")
+               for a in e["_at"]}
+        w = Window(im, depth, Finder(im.elf, {a: x for a, x in im.targets.items() if a not in few}))
+        w.index(pointers)
+        return w.outermost(pointers, {self.anchor(im, e["entry"]) for e in self.j["window"]
+                                      if "exit" not in e and "open" not in e})
+
+    def window(self, lock, a, at, holds, why, met, measured=False, leave=None):
+        """The rows of a window: one for each place where interrupts can come on again.
+
+        A way to one of them that passes another has left the window there, so the rows
+        say where a way stops. They also name the excluded branches that no search for
+        the longest way meets and that the ends were found with.
+        """
         row = dict(path="irqoff", endpoint="irqoff", lock_class=lock, irq="off",
-                   load=self.j["build"]["loads"], source=at)
-        why, counted = list(why), set()
-        for x in ends:
-            why += self.add(dict(row, segment="hold"), "kernel", a, x, measured=measured)
-            counted |= self.finders["kernel", "irqoff"].used_cuts
-        if set(met) - counted:  # no bound would name these assumptions
-            why.append("where it ends depends on an excluded branch that no row meets")
+                   load=self.j["build"]["loads"], source=at, segment="hold",
+                   rests=",".join(f"{x:x}" for x in sorted(met)) or "-")
+        why, rows = list(why), [(a, leave, None)] if leave else []
+        for entry, ends, ways in holds:
+            stops = ends - {"sret"}
+            to = {x if x == "sret" else x + self.k.elf.insns[x].size for x in ends}
+            rows += [(entry, x, (frozenset(stops), ways)) for x in sorted(to, key=str)]
+        for entry, x, narrow in rows:
+            why += self.add(row, "kernel", entry, x, measured=measured, narrow=narrow, rests=met)
         why = list(dict.fromkeys(why))
-        if why or not ends:
+        if why or not rows:
             why = why or ["no way turns interrupts on again"]
             text = "; ".join(why[:2]) + (f"; and {len(why) - 2} more" if len(why) > 2 else "")
             self.paths.append(self.complete(dict(
-                row, segment="hold", entry=f"open:{text}", exit="-"), "kernel", a))
-        self.cover[lock].append((at, self.k.name(a), why))
+                row, rests="-", entry=f"open:{text}", exit="-"), "kernel", a))
+        ids = set() if why else {i for _, x, narrow in rows for i in self.excuses(narrow, met)}
+        self.cover[lock].append((at, self.k.name(a), why, ids))
 
     # ---- other segments
 
@@ -978,6 +1357,10 @@ class Tables:
     def step(self, p, name, image, *rest):
         row = dict(path=p["path"], endpoint=p["endpoint"], lock_class="-",
                    irq=p.get("irq", "on"), load=p["load"])
+        if image in ("calib", "longest"):
+            self.paths.append(self.complete(dict(
+                row, segment=name, entry=f"{image}:{rest[0]}", exit="-", source="-"), None, None))
+            return
         if image == "open":
             self.paths.append(self.complete(dict(
                 row, segment=name, entry=f"open:{rest[0]}", exit="-", source="-"), None, None))
@@ -1030,7 +1413,8 @@ class Tables:
         return self.k.elf.names[f]
 
     def complete(self, row, image, a):
-        row = dict(config=self.j["build"]["config"], build=self.j["build"]["build"], **row)
+        row = {"stops": "-", "ways": "-", "rests": "-", "config": self.j["build"]["config"],
+               "build": self.j["build"]["build"], **row}
         im = self.images.get(image)
         row.update(elf=os.path.relpath(im.path, self.out) if im else "-",
                    sha256=im.elf.sha if im else "-",
@@ -1039,11 +1423,28 @@ class Tables:
         if im and len(im.elf.symbols[name.partition("+")[0]]) != 1:
             name = f"{a:x}"
         row["symbol"] = name
+        row["lock_number"] = self.numbers.get(row["lock_class"], "-")
+        if row["lock_class"] not in ("-", "RAW", *self.numbers):
+            raise t.Failed(f"lock class {row['lock_class']} is not in the enum")
         return row
 
-    def add(self, row, image, entry, goal, after=False, measured=False):
+    def excuses(self, narrow, met):
+        """The IDs that say why some code never runs in a window."""
+        cuts = self.finder("kernel", "irqoff", narrow).used_cuts | set(met)
+        v = self.never["kernel", "irqoff"]
+        return {i for c in cuts for x in v.dead[v.cuts[c]] for i in x.split(",")}
+
+    def finder(self, image, path, narrow):
+        if not narrow:
+            return self.finders[image, path]
+        key = image, path, narrow
+        if key not in self.narrow:
+            self.narrow[key] = self.finders[image, path].narrowed(*narrow)
+        return self.narrow[key]
+
+    def add(self, row, image, entry, goal, after=False, measured=False, narrow=None, rests=()):
         """Add the row, or say what ipath.py still needs for it."""
-        im, s = self.images[image], self.finders[image, row["path"]]
+        im, s = self.images[image], self.finder(image, row["path"], narrow)
         s.forget()
         s.charge_goal = after
         try:
@@ -1057,8 +1458,17 @@ class Tables:
         why += [f"cycle with {len(h)} entries at {where(im, x)}" for x, h in s.heads.items()]
         heads = {h: s.latches[h] for h in s.used if h in s.latches}
         im.load_lines([a for h, ls in heads.items() for a in ls | {h}])
+        measured, sized = measured or row["path"] != "irqoff", {}
         for h, ls in sorted(heads.items()):
-            if len(self.judged(im, image, h, ls, measured or row["path"] != "irqoff")) != 1:
+            got = self.judged(im, image, h, ls)
+            if len(got) == 1 and "size" in got[0] and not measured:
+                f, unit, *through = got[0]["size"]
+                n, names, lost = self.sizes(im, self.symbol(im, f), s.met,
+                                            {self.symbol(im, x) for x in through}, got[0])
+                if lost:
+                    why.append(f"the length of a call of `{f}` is not known at {where(im, lost)}")
+                sized[h] = n, names, unit
+            elif len(got) != 1 or "bound" not in got[0] or got[0].get("measured") and not measured:
                 f = im.lines(h)[0]
                 why.append(f"loop without a bound at {f[1]}:{f[2]} in "
                            f"`{im.elf.names[im.start(h)]}` (latch {sorted({where(im, a) for a in ls})})")
@@ -1084,15 +1494,59 @@ class Tables:
                 return why
         for h, ls in heads.items():
             self.found[image].setdefault(h, set()).update(ls)
-        for c in s.used_cuts:
+            if h in sized:
+                n, names, unit = self.sized.get((image, h), (0, set(), 1))
+                self.sized[image, h] = max(n, sized[h][0]), names | sized[h][1], sized[h][2]
+            else:
+                self.bounded.add((image, h))
+        for c in s.used_cuts | set(rests):
             v = self.never[image, row["path"]]
             self.used_cuts[image, c, v.cuts[c], ",".join(sorted(v.dead[v.cuts[c]]))].add(
                 row["path"])
         self.used_to[image] |= s.used_targets
+        if narrow:
+            stops, ways = narrow
+            row = dict(row, stops=",".join(f"{a:x}" for a in sorted(stops)) or "-",
+                       ways=",".join(f"{a:x}:{x:x}" for a, x in sorted(ways)) or "-")
         x = goal if isinstance(goal, str) else f"{goal:x}"
         self.paths.append(self.complete(dict(
             row, entry=f"{entry:x}", exit=f"after:{x}" if after else x), image, entry))
         return []
+
+    def sizes(self, im, f, met, through, e):
+        """The third argument of the calls of f among met.
+
+        (the largest constant, parameters that e has for a source line, a call for which
+        nothing is known or None)
+        """
+        most, names = 0, set()
+        known = {(g, n): x for g, n, _, x in e.get("size_at", ())}
+        for a in sorted((self.callers[f][0] | self.callers[f][1]) & met):
+            if im.start(a) in through and self.reaching(im, a, "a2") == {None}:
+                n, more, lost = self.sizes(im, im.start(a), met, through, e)
+                names |= more
+                if lost:
+                    return 0, names, lost
+            elif (n := self.constant(im, a, "a2")) is None or n < 0:
+                im.load_lines([a])
+                here = [known[g, k] for _, g, k in im.lines(a) if (g, k) in known]
+                if not here:
+                    return 0, names, a
+                n = 0
+                names.add(here[0])
+            most = max(most, n)
+        return most, names, None
+
+    def lengths(self, im, image, e):
+        """Check the longest call that `on` gives a path: every one is a constant up to it."""
+        for on in e["on"]:
+            f, most = on.get("length", ("", 0))
+            for p in on["paths"] if f else ():
+                n, _, lost = self.sizes(im, self.symbol(im, f), self.finders[image, p].met, set(), {})
+                if lost:
+                    self.fail(f"{p}: the length of the call of {f} at {where(im, lost)} is not known")
+                elif n > most:
+                    self.fail(f"{p}: a call of {f} has length {n}, not {most}")
 
     def turned(self, im, e, h, latches):
         """The bound on the back edges to header h, for at most `bound` rounds.
@@ -1138,8 +1592,7 @@ class Tables:
             e["_lines"] = set(self.src.statement(e["file"], e["line"])) | set(e.get("at", ()))
             e["_heads"] = []
             self.evidence(e, f"loop {e['file']}:{e['line']}")
-            if "limit" in e:
-                f, n, text = e["limit"]
+            for f, n, text, *_ in [e[x] for x in ("limit",) if x in e] + e.get("size_at", []):
                 self.src.check(f, n, text)
 
     def around(self, im, image, heads):
@@ -1206,6 +1659,16 @@ class Tables:
                 while root in shared:
                     root = shared[root]
                 one = h in shared or h in shared.values()
+                if (image, h) in self.sized:
+                    n, names, unit = self.sized[image, h]
+                    n = f"max({', '.join([str(n), *sorted(names)])})" if names else str(n)
+                    self.rows.append(dict(
+                        elf=im.elf.name, address=f"{h:x}", bound=f"{n} // {unit}",
+                        source=f"{e['file']}:{e['line']}", evidence_file="docs/wcet/loops.md",
+                        evidence_id="E-SIZE", status="Asserted", kind="loop", paths="irqoff",
+                        symbol=im.name(h)))
+                if (image, h) not in self.bounded:
+                    continue
                 self.rows.append(dict(
                     elf=im.elf.name, address=f"{h:x}",
                     bound=e["bound"] if one else self.turned(im, e, h, heads[h]),
@@ -1217,6 +1680,7 @@ class Tables:
                 if "on" in e:  # a bound of its own for some paths
                     if one:
                         self.fail(f"loop {e['file']}:{e['line']}: `on` with several headers")
+                    self.lengths(im, image, e)
                     at = im, h, heads[h]
                     self.scoped(e, f"loop {e['file']}:{e['line']}", lambda on, e=e, at=at:
                                 self.turned(at[0], {**e, "bound": on["bound"]}, *at[1:]))
@@ -1242,7 +1706,8 @@ class Tables:
             if not e["_heads"]:
                 self.fail(f"loop {e['file']}:{e['line']}: on no path")
         for e in self.j["indirect"]:
-            if not e["_at"].keys() & self.used_to[e.get("elf", "kernel")]:
+            if not (e["_at"].keys() & self.used_to[e.get("elf", "kernel")] or "pointer" in e or
+                    e.get("table") == "all" or e.get("open")):
                 self.fail(f"indirect {e['why']}: on no path")
         self.cut_rows, rows = [], collections.defaultdict(dict)
         for (image, a, to, ids), paths in self.used_cuts.items():
@@ -1297,6 +1762,14 @@ class Tables:
                 sym, off = p["data"]
                 v, = struct.unpack("<I", read_memory(self.k.path, self.data[sym] + off, 4))
                 src = f"kernel.elf: {sym}+{off}"
+            elif "pools" in p:  # the largest object of all pools, as the build has them
+                tail, size, align, n = p["pools"]
+                at = [x for s, x in self.data.items() if s.endswith(tail)]
+                if len(at) != n:
+                    raise t.Failed(f"{name}: {len(at)} pools, not {n}")
+                v = max(struct.unpack("<I", read_memory(self.k.path, x + size, 4))[0] +
+                        read_memory(self.k.path, x + align, 1)[0] for x in at)
+                src = f"kernel.elf: *{tail}+{size}"
             elif "count" in p:
                 f, first, last, pat = p["count"]
                 v = sum(bool(re.search(pat, x)) for x in self.src.lines(f)[first - 1:last])
@@ -1322,11 +1795,11 @@ class Tables:
             out.append((load, name, v, src, p.get("id", "-")))
         names = {p["name"] for p in self.j["param"]}
         for e in self.j["loop"] + self.j.get("region", []) + self.j.get("total", []):
-            for w in set(re.findall(r"[A-Za-z_]\w*", str(e["bound"]))) - {"min", "max"} - names:
+            for w in set(re.findall(r"[A-Za-z_]\w*", str(e.get("bound", 0)))) - {"min", "max"} - names:
                 self.fail(f"{e.get('file', '')}:{e.get('line', e.get('at'))}: no parameter {w}")
         if not self.bad:  # ipath.py has to accept the expressions
             for e in self.j["loop"] + self.j.get("region", []) + self.j.get("total", []):
-                ipath.evaluate(str(e["bound"]), {**dict.fromkeys(names, 1), **self.values},
+                ipath.evaluate(str(e.get("bound", 0)), {**dict.fromkeys(names, 1), **self.values},
                                e.get("file", e.get("at")))
         return out
 
@@ -1464,7 +1937,7 @@ def places(at):
     return "; ".join(f"`{f}:{', '.join(map(str, sorted(ns)))}`" for f, ns in sorted(by.items()))
 
 
-def document(g, params, ind):
+def document(g, params, ind, devices):
     j, out = g.j, []
     w = out.append
     w("<!-- Generated by scripts/wcet/gen-tables.py from scripts/wcet/paths.toml. "
@@ -1476,7 +1949,12 @@ def document(g, params, ind):
       "A bound counts how often the back edges are taken.\n")
     w(table(("Loop", "n", "Bound", "What limits it", "ID"),
             [(f"`{e['file']}:{e['line']}`", len(e["_heads"]), f"`{e['bound']}`",
-              e["why"], e["id"]) for e in j["loop"]] +
+              e["why"], e["id"]) for e in j["loop"] if "bound" in e] +
+            [(f"`{e['file']}:{e['line']}` on irqoff", len(e["_heads"]), ", ".join(sorted(
+                {f"`{r['bound']}`" for r in g.rows if r.get("paths") == "irqoff" and
+                 r["source"] == f"{e['file']}:{e['line']}"})) or "not used",
+              f"`{e['size'][0]}`: the largest length of a call, {e['size'][1]} bytes a turn",
+              "E-SIZE") for e in j["loop"] if "size" in e] +
             [(f"`{e['file']}:{e['line']}` on {', '.join(x['paths'])}", len(e["_heads"]),
               f"`{x['bound']}`", x["why"], x["id"]) for e in j["loop"] for x in e.get("on", [])]))
     w("## Regions\n")
@@ -1508,11 +1986,19 @@ def document(g, params, ind):
     why = collections.defaultdict(list)
     for e in j["indirect"]:
         to = f"the arms of {', '.join(e['cases'][1:])}" if "cases" in e else \
-            "the jump table" if e.get("table") else ", ".join(f"`{x}`" for x in e["targets"])
+            "the jump table" if e.get("table") else \
+            f"the value of each field in `{e['init']}`" if "init" in e else \
+            ", ".join(f"`{x}`" for x in e["targets"])
         sites = list(dict.fromkeys(f"`{at}`" for a, (_, at) in sorted(e["_at"].items())
                                    if a in g.used_to[e.get("elf", "kernel")]))
-        why[e["id"]].append((", ".join(sites), to, e["why"], e["id"]))
+        why[e["id"]].append((", ".join(sites) or "only in open windows", to, e["why"], e["id"]))
     w(table(("Sites", "Targets", "Why this set", "ID"), [x for v in why.values() for x in v]))
+    w("## Device accesses\n")
+    w("What `sites.tsv` gives a class of its own, and why the cost of an ordinary access does not "
+      "do: " + j["build"]["device"].strip() + "\n")
+    n = collections.Counter((x["source"], x["class"]) for x in devices)
+    w(table(("Access", "Class", "Instructions"), [(f"`{x}`", f"`{c}`", k)
+                                                  for (x, c), k in sorted(n.items())]))
     w("## Excluded branches\n")
     w("What is said never to run, and how many branches of `excluded.tsv` follow from it. "
       "A bound that leaves such a branch out carries the ID. `all` paths include `irqoff`.\n")
@@ -1537,7 +2023,7 @@ def document(g, params, ind):
             [(x["id"], used[x["id"]] or "-", x["statement"], x["basis"])
              for x in j["assumption"]]))
     w("## Parameters without a value\n")
-    w("`ipath.py` stops when a row needs one of them. All others are in `params.tsv`, and "
+    w("What needs one of them has no bound (`-none`). All others are in `params.tsv`, and "
       "`params-proposed.md` says where they come from.\n")
     w(table(("Name", "Load", "Why"), [(f"`{n}`", x, s) for x, n, v, s, _ in params if v is None]))
     w("## Coverage of the stages\n")
@@ -1556,17 +2042,23 @@ def document(g, params, ind):
       "a row. A class has a bound only when all its windows are covered **and** no window of "
       "the kernel is without a row; until then `ipath.py` prints `irqoff-part` for what is "
       "there, which bounds the listed holds and not the class.\n")
-    w(table(("Lock class", "Windows", "Covered", "Open"),
-            [(c, len(v), sum(not x[2] for x in v), sum(bool(x[2]) for x in v))
-             for c, v in sorted(g.cover.items())] +
-            [("**all**", sum(map(len, g.cover.values())),
-              sum(not x[2] for v in g.cover.values() for x in v),
-              sum(bool(x[2]) for v in g.cover.values() for x in v))]))
+    every = [x for v in g.cover.values() for x in v]
+    w(table(("Lock class", "Windows", "Covered", "Of these with excluded branches", "Open"),
+            [(c, len(v), sum(not x[2] for x in v), sum(bool(x[3]) for x in v),
+              sum(bool(x[2]) for x in v)) for c, v in [*sorted(g.cover.items()), ("**all**", every)]]))
+    excuse = collections.Counter(i for x in every for i in x[3])
+    w("**Covered is not the same as full coverage.** A covered window with excluded branches is "
+      "covered only while their assumptions hold, and most of these describe the measured "
+      "workload, not the kernel: " + ", ".join(f"`{i}` {n}" for i, n in excuse.most_common()) +
+      " windows.\n")
+    w(f"{len(g.inside)} more instructions turn interrupts off where they are off already, on "
+      "every way through the code. No window begins there, and the window around them covers "
+      "them; `paths.tsv` has them as `inside:`. No excluded branch is used to tell this.\n")
     w("### Why windows are open\n")
     w("A window can have several causes, so the counts do not add up.\n")
     found = collections.defaultdict(lambda: (set(), set(), set()))
     for c, v in g.cover.items():
-        for _, n, why in v:
+        for _, n, why, _ in v:
             for what, at in map(cause, why):
                 for x, y in zip(found[what], ((n, c), at, c), strict=True):
                     x.add(y)
@@ -1578,7 +2070,7 @@ def document(g, params, ind):
     w(j["build"]["trap"].strip() + "\n")
     w(table(("Raw window", "Starts at", "Still missing"),
             [(f"`{n}`", f"`{at}`", "; ".join(causes(x)))
-             for at, n, x in g.cover["RAW"] if x]))
+             for at, n, x, _ in g.cover["RAW"] if x]))
     w("## Difference from the specification\n")
     w(j["build"]["difference"].strip() + "\n")
     w("## The irqoff loops of the preemption inventory\n")
@@ -1616,6 +2108,7 @@ def main():
     g.loops()
     params = g.params()
     g.inventory()
+    sites = g.sites()
     if g.bad:
         raise t.Failed("\n  ".join([f"{len(g.bad)} problems"] + g.bad))
     made = "generated by scripts/wcet/gen-tables.py from scripts/wcet/paths.toml; do not edit"
@@ -1630,11 +2123,13 @@ def main():
                          [{"paths": "-", **x} for x in g.rows]),
         "excluded.tsv": tsv([made, "what each ID says: loops.md"], EXCLUDED, g.cut_rows),
         "indirect.tsv": tsv([made], INDIRECT, ind),
-        "params.tsv": tsv([made, "no value, so ipath.py stops until it is decided:"] +
+        "sites.tsv": tsv([made, "mmio:<x> is a cost class, mmio where that one has no cost"],
+                         SITES, sites),
+        "params.tsv": tsv([made, "no value, so what needs it has no bound:"] +
                           [f"  {n} ({x}): {s}" for x, n, v, s, _ in params if v is None], PARAMS,
                           [dict(load=x, name=n, value=v, source=s, evidence_id=i)
                            for x, n, v, s, i in params if v is not None]),
-        "loops.md": document(g, params, ind),
+        "loops.md": document(g, params, ind, sites),
     }
     stale, same = [], "equal"
     for name, text in files.items():

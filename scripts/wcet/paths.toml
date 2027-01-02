@@ -18,9 +18,10 @@ Every status is `Asserted`: no Frama-C or CBMC run backs a row here. A bound is 
 code enforces or an assumption says; the longest path, not the likely one, is charged.
 """
 trap = """
-`B_trap = C_hw + W_off + C_entry + I_trap`. `C_entry` has rows. `C_hw` is a property of the
-board that no calibration run measures. `W_off` is the longest of all windows above, so one open
-window is enough to leave it open. Two groups matter most:
+`B_trap = C_hw + W_off + C_entry + I_trap`. `C_entry` has rows. `C_hw` is class `C_hw` of
+`calib.tsv`: the largest span from the store to the pending bit of the PLIC, which
+`gpio-loopback --poll` measures (task C). `W_off` is the longest of all windows above
+(`longest:irqoff`), so one open window is enough to leave it open. Two groups matter most:
 
 - The trap handler's own window starts at `__strap_entry`, where the hardware clears `SIE`, and
   not at a lock. The part that serves a device interrupt (`irqoff_open` to `irqoff_close` in
@@ -30,6 +31,17 @@ window is enough to leave it open. Two groups matter most:
 - Raw `interrupt_disable` and `interrupt_save` spans belong to no lock class. They are collected
   in the class `RAW`, and those without a row are listed here.
 """
+device = """
+it is not cached, so it has no miss and no victim, and it takes as long as the bus and the device
+do. The kernel maps whatever is not RAM as strongly ordered device memory
+(`arch/riscv/cpu-pte.c:54-69`). Every line of these files that names a register is either here or,
+as it only runs at boot or in the setup of the fixture, on no path, which the generator checks.
+The generator also fails when a function on a path reads the base address of a device and has
+no row here.
+"""
+device_base = ["plic_base", "uart_base"]
+# reads that only ask whether there is a device
+device_tests = [["arch/riscv/cpu-misc.c", 458, "if (!plic_base &&"]]
 difference = """
 Task M asks for `paths.tsv` with config, build, path, segment, entry symbol, exit instruction, ELF,
 SHA-256, load and interrupt state. `endpoint` and `lock_class` are kept in addition: they tell the
@@ -49,6 +61,7 @@ libc = "obj/R0+i/lib/libc/libc.so"
 # kernel/ipc/{channel,connect}.c, kernel/sched/dispatch.c and the locks' own files.
 # The first match counts. MSG_COPY is missing: its functions are empty on one hart.
 [lock_class]
+numbers = ["kernel/include/lock.h", "lock_class"]
 call = 'kspinlock_lock|WHEEL_LOCK'
 depth_offset = 0x1b                       # of pc_kspin_depth in pcpu_array[0]
 helpers = ["kernel/include/lock.h", "arch/riscv/include/cpu-inline.h"]
@@ -99,7 +112,50 @@ locks = [
 "kernel/object/vector.c:343" = ["PROCVEC"]
 "kernel/irq/core.c:274" = ["INTREVENT"]
 
+# ---- device accesses
+
+[[device]]
+file = "arch/riscv/plic.c"
+pattern = 'PLIC_REG\('
+elsewhere = [63]                          # plic_init
+site = [
+    { line = 78, text = "*PLIC_REG(PLIC_OFF_SPRIORITY(hart)) = 0;", class = "mmio:plic-threshold", writes = 1 },
+    { line = 91, text = "return (int) *PLIC_REG(PLIC_OFF_SCLAIM(hart));", class = "mmio:plic-claim", reads = 1 },
+    { line = 98, text = "*PLIC_REG(PLIC_OFF_SCLAIM(hart)) =", class = "mmio:plic-complete", writes = 1 },
+    { line = 127, text = "*PLIC_REG(PLIC_OFF_SENABLE(hart)", class = "mmio:plic-enable", reads = 1, writes = 1 },
+    { line = 133, text = "*PLIC_REG(PLIC_OFF_SCLAIM(hart)) =", class = "mmio:plic-complete", writes = 1 },
+]
+
+[[device]]
+file = "kernel/startup/init-intrinfo.c"
+pattern = '^ *\*(PLIC_REG\(|en [|&]=)'
+elsewhere = []
+site = [
+    { line = 49, text = "*PLIC_REG(PLIC_OFF_PRIORITY", class = "mmio:plic-priority", writes = 1 },
+    # one load serves both arms of the if, and the compiler gives it to the second
+    { line = 75, text = "*en |= 1U <<", class = "mmio:plic-enable", writes = 1 },
+    { line = 77, text = "*en &= ~(1U <<", class = "mmio:plic-enable", reads = 1, writes = 1 },
+    { line = 84, text = "*PLIC_REG(PLIC_OFF_PRIORITY", class = "mmio:plic-priority", writes = 1 },
+]
+
+[[device]]
+elf = "chan-load"
+file = "tests/userland/rt-latency/irq-source.h"
+pattern = 'SRC_REG\('
+# 75 is the edge itself, at t0; the others are irq_source_open
+elsewhere = [75, 116, 117, 118, 119, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133]
+site = [
+    { line = 64, text = "SRC_REG(s, 0x1c) = 1;", class = "mmio:gpio", writes = 1 },
+    { line = 66, text = "SRC_REG(s, 0x4c) = s->in_mask;", class = "mmio:gpio", writes = 1 },
+    { line = 68, text = "SRC_REG(s, 0x00) =", class = "mmio:gpio", writes = 1 },
+]
+
 # ---- assumptions
+
+[[assumption]]
+id = "A-MTRAP"
+statement = "Machine mode interrupts the hart only for the timer of `sbi_set_timer`, once for each call at most."
+basis = "OpenSBI v1.9, `lib/sbi/sbi_timer.c`: the trap handler takes the event off the list and `__sbi_timer_update_device` then clears `MIE.MTIP`; only `sbi_timer_smode_event_start` puts it back, and nothing else starts an event. No counter overflow interrupt is set up, and there is no other hart to send an IPI. Read, not tested on the board."
 
 [[assumption]]
 id = "A-OUTERMOST"
@@ -185,6 +241,11 @@ basis = "The array has that size, and the push saturates."
 id = "E-INTRINFO"
 statement = "The mask and unmask callbacks are those of the two controllers that `init_intrinfo` enters, the timer and the PLIC."
 basis = "`kernel/startup/init-intrinfo.c:108-121`; nothing else writes the fields."
+
+[[assumption]]
+id = "E-SIZE"
+statement = "`memset` and `memmove` handle the bytes that their third argument says."
+basis = "For a window with interrupts off it is a constant at every call that the window can make, read from the code; the largest counts. The clearing of a freed object is the one exception: its length is that of an object pool (POOL_BYTES_MAX). A window with any other call stays open."
 
 [[assumption]]
 id = "E-SWITCH"
@@ -322,6 +383,16 @@ statement = "The scheduler calls go to the default dispatcher."
 basis = "`init_scheduler_default` is the only code that writes these pointers (`kernel/sched/dispatch.c:3776-3781`)."
 
 [[assumption]]
+id = "E-RCU-FREE"
+statement = "A callback of `rcu_sched_defer` is `vector_array_free`, `vthread_free` or `connect_reclaim_free`."
+basis = "`kernel/object/vector.c:170`, `kernel/object/core.c:45`, `kernel/ipc/connect.c:168` are all calls of it; `kernel/sync/rcu.c:30` is the only write of the field."
+
+[[assumption]]
+id = "E-HEAP-GROW"
+statement = "The allocator that `_sreallocfunc` is given is `_heap_alloc` or `_dummy_alloc`."
+basis = "All its calls: `kernel/object/alloc.c:343-448` and `kernel/mm/core.c:78`."
+
+[[assumption]]
 id = "E-VMOPS"
 statement = "The address space callbacks are those of `init_vm_ops`."
 basis = "`kernel/init/objects.c:279-289`; nothing else writes the fields."
@@ -370,6 +441,16 @@ basis = "A vector grows by steps and never shrinks (`kernel/object/vector.c`); t
 id = "A-NO-WRAP"
 statement = "The 64-bit counter of capability groups does not wrap."
 basis = "`cap_next_group` counts up from 0 by one."
+
+[[assumption]]
+id = "E-COPY"
+statement = "On the paths quiet, tick, ist and chan, `xfer_memcpy` copies at most 56 bytes, the origin of a notification."
+basis = "The third argument is a constant at every call that these paths can make (`special-return.c:129`, `:151`, `:168`, `notification.c:320`). `gen-tables.py` reads it from the code and fails when one is larger or not known."
+
+[[assumption]]
+id = "E-DEPTH"
+statement = "The lock nesting depth is 0 wherever interrupts are on."
+basis = "Every writer of `pc_kspin_depth` turns interrupts off first and takes its own change back before they come on again: `kspinlock_lock` and `kspinlock_unlock` (`lock.h`), the trap dispatch (`trap-handler.c`), `kernel_exit` and `idle_settle_deferred` (`exit.c`), `cpu_idle` (`cpu-misc.c`), the clock step (`clock-core.c`) and the lock probe (`lock-probe.c`)."
 
 [[assumption]]
 id = "E-STAGE"
@@ -556,6 +637,18 @@ functions = ["pthread_exit@plt"]
 # ---- parameters
 
 [[param]]
+name = "IRQOFF_BUCKETS"
+define = ["kernel/core/globals.c", "IRQOFF_BUCKETS"]
+
+[[param]]
+name = "RLIM_NLIMITS"
+define = ["include/sys/resource.h", "RLIM_NLIMITS"]
+
+[[param]]
+name = "_PTE_SPAN_KINDS"
+define = ["internal/include/sys/rtmux-core.h", "_PTE_SPAN_KINDS"]
+
+[[param]]
 name = "robust_held"
 value = 2
 confirmed = true
@@ -591,6 +684,11 @@ define = ["kernel/sync/wait.c", "CHANNEL_SCAN_BATCH"]
 name = "NOTIFICATION_SIZE"
 data = ["notification_souls", 20]
 why = "`size` of the pool, sizeof(notification_t)"
+
+[[param]]
+name = "POOL_BYTES_MAX"
+pools = ["_souls", 20, 42, 18]
+why = "the largest `size` + `align` of the 18 object pools; only `INITSOUL` sets them"
 
 [[param]]
 name = "num_processors"
@@ -777,6 +875,7 @@ why = "the callbacks `init_intrinfo` enters"
 sites = [
     ["interrupt_mask", "kernel/irq/core.c", 679, "(void) ilp->info->mask("],
     ["interrupt_mask_claim", "kernel/irq/core.c", 679, "(void) ilp->info->mask("],
+    ["interrupt_unlink_locked", "kernel/irq/core.c", 679, "(void) ilp->info->mask("],
 ]
 
 [[indirect]]
@@ -900,6 +999,61 @@ why = "the flags of `specialret`, less the arms that only run what never runs on
 live = true
 sites = [["specialret", "kernel/thread/special-return.c", 44, "switch ((inspecret"]]
 
+# The rules below find their jumps themselves, and take those that no entry above names.
+# `open`: only windows without a bound meet the jump, where it shows what else is missing.
+
+[[indirect]]
+pointer = "ready"
+targets = ["ready_default"]
+id = "E-DISPATCH"
+why = "`ready` has one value, every other call"
+
+[[indirect]]
+pointer = "block_and_ready"
+targets = ["block_and_ready_default"]
+id = "E-DISPATCH"
+why = "`block_and_ready` has one value, every other call"
+
+[[indirect]]
+pointer = "yield"
+targets = ["yield_default"]
+id = "E-DISPATCH"
+why = "`yield` has one value, every other call"
+
+[[indirect]]
+pointer = "vm_ops"
+init = "init_vm_ops"
+id = "E-VMOPS"
+why = "each field of `vm_ops` has one value, every other call"
+
+[[indirect]]
+pointer = "proc_hooks"
+init = "init_vm_ops"
+id = "E-VMOPS"
+why = "the one field of `proc_hooks`"
+
+[[indirect]]
+targets = ["vector_array_free", "vthread_free", "connect_reclaim_free"]
+open = true
+id = "E-RCU-FREE"
+why = "the functions that are given to `rcu_sched_defer`"
+sites = [
+    ["rcu_sched_poll", "kernel/sync/rcu.c", 52, "head->free(head);"],
+    ["rcu_sched_synchronize_detail", "kernel/sync/rcu.c", 52, "head->free(head);"],
+]
+
+[[indirect]]
+targets = ["_heap_alloc", "_dummy_alloc"]
+open = true
+id = "E-HEAP-GROW"
+why = "the allocators that are given to `_sreallocfunc`"
+sites = [["_sreallocfunc", "kernel/object/alloc.c", 201, "size = alloc(new_size + sizeof *new, (void **) &new);"]]
+
+[[indirect]]
+table = "all"
+id = "E-SWITCH"
+why = "every other switch whose table can be read"
+
 # ---- interrupts-off windows that do not begin at an instruction which clears SIE
 
 [[window]]
@@ -925,6 +1079,8 @@ exit = "kernel_exit->irqoff_close:182+"
 # ---- the stages, in the order of execution. A step is
 #   [segment, elf, entry, exit]   steps of one name are alternatives
 #   [segment, "call", stub]       the kernel's part of the call that stub makes
+#   [segment, "calib", class]     a cost of calib.tsv
+#   [segment, "longest", "irqoff"]  the longest row of the interrupts-off windows
 #   [segment, "open", why]        what belongs to the stage and has no row
 # and an address is written as gen-tables.py says (Tables.anchor).
 
@@ -934,8 +1090,8 @@ load = "L0,L1"
 endpoint = "trap"
 irq = "off"
 steps = [
-    ["hardware", "open", "C_hw: from the edge at the pin to the first instruction of the trap vector; no calibration run measures it"],
-    ["masked", "open", "W_off: the longest window with interrupts off; irqoff has open rows"],
+    ["hardware", "calib", "C_hw"],
+    ["masked", "longest", "irqoff"],
     ["vector", "kernel", "__strap_entry", "after:__strap_entry>csrrs:cycle#1"],
     ["vector", "kernel", "__strap_entry", "after:__strap_entry>csrrs:cycle#2"],
 ]
@@ -992,8 +1148,8 @@ load = "L0,L1,L2"
 endpoint = "trap"
 irq = "off"
 steps = [
-    ["hardware", "open", "C_hw: from the edge at the pin to the first instruction of the trap vector; no calibration run measures it"],
-    ["masked", "open", "W_off: the longest window with interrupts off; irqoff has open rows"],
+    ["hardware", "calib", "C_hw"],
+    ["masked", "longest", "irqoff"],
     ["vector", "kernel", "__strap_entry", "after:__strap_entry>csrrs:cycle#1"],
     ["vector", "kernel", "__strap_entry", "after:__strap_entry>csrrs:cycle#2"],
 ]
@@ -1076,6 +1232,54 @@ steps = [
 ]
 
 # ---- loops
+
+[[loop]]
+file = "kernel/core/globals.c"
+line = 169
+text = 'for (i = 0; i < IRQOFF_BUCKETS; i++) {'
+bound = "IRQOFF_BUCKETS"
+id = "E-CONST"
+why = "one turn a bucket"
+
+[[loop]]
+file = "kernel/core/globals.c"
+line = 200
+text = 'for (unsigned i = 0; i < IRQOFF_BUCKETS; i++)'
+bound = "IRQOFF_BUCKETS"
+id = "E-CONST"
+why = "one turn a bucket"
+
+[[loop]]
+file = "kernel/ext/process.c"
+line = 260
+text = 'for (i = 0; i < RLIM_NLIMITS; i++) {'
+bound = "RLIM_NLIMITS"
+id = "E-CONST"
+why = "one turn a resource limit"
+
+[[loop]]
+file = "kernel/ext/manipulate.c"
+line = 175
+text = '*out = adp->pte_range;'
+bound = "3"
+id = "E-CONST"
+why = "the copy of the 144 bytes of `struct _pte_range_stats`, 48 a turn"
+
+[[loop]]
+file = "kernel/ext/manipulate.c"
+line = 205
+text = 'for (unsigned k = 0; k < _PTE_SPAN_KINDS; k++) {'
+bound = "_PTE_SPAN_KINDS"
+id = "E-CONST"
+why = "one turn a kind of operation"
+
+[[loop]]
+file = "kernel/sched/thread.c"
+line = 20
+text = 'return __atomic_compare_exchange_n(&thp->destroy_claim, &expected,'
+bound = "0"
+id = "A-LRSC"
+why = "a compare-and-swap of the destroy claim"
 
 [[loop]]
 file = "arch/riscv/include/ticket-lock.h"
@@ -1647,6 +1851,9 @@ id = "A-COPY"
 why = "the words of a copy; on the measured paths at most a short message"
 at = [170, 171]
 measured = true
+on = [
+    {paths = ["quiet", "tick", "ist", "chan"], length = ["xfer_memcpy", 56], bound = "56 // 8", id = "E-COPY", why = "the words of the longest copy on these paths"},
+]
 
 [[loop]]
 file = "kernel/xfer/copy.c"
@@ -1657,6 +1864,9 @@ id = "A-COPY"
 why = "the bytes of a copy whose ends are not aligned alike; at most a short message"
 at = [178]
 measured = true
+on = [
+    {paths = ["quiet", "tick", "ist", "chan"], length = ["xfer_memcpy", 56], bound = "56", id = "E-COPY", why = "the bytes of the longest copy on these paths"},
+]
 
 [[loop]]
 file = "kernel/xfer/copy.c"
@@ -1807,6 +2017,11 @@ file = "kernel/startup/lib/mem.c"
 line = 37
 text = 'while (n >= 8) {'
 bound = "max(48, NOTIFICATION_SIZE) // 8"
+size = ["memset", 8]
+size_at = [
+    ["kernel/object/core.c", 313, "memset(ptr, 0, soulp->size + soulp->align);", "POOL_BYTES_MAX"],
+    ["kernel/object/core.c", 325, "memset(ptr, 0, soulp->size + soulp->align);", "POOL_BYTES_MAX"],
+]
 id = "E-CONST"
 why = "memset: the callers on the paths clear the call arguments (48 bytes, `trap-handler.c:861`) or a freed notification (`core.c:313`, `core.c:325`, from `notification.c:404`)"
 at = [38]
@@ -1828,6 +2043,7 @@ text = 'while (n-- > 0)'
 bound = "SHORT_MSG_LEN"
 id = "A-COPY"
 why = "memmove, backwards: at most a short message"
+size = ["memmove", 1, "memcpy"]
 at = [74]
 measured = true
 
@@ -1838,6 +2054,7 @@ text = 'while (n-- > 0)'
 bound = "SHORT_MSG_LEN"
 id = "A-COPY"
 why = "memmove, forwards: at most a short message"
+size = ["memmove", 1, "memcpy"]
 at = [77]
 measured = true
 
@@ -2045,24 +2262,6 @@ text = 'while ((ssrepl = *pssrepl) && ssrepl->repl_time <= bound) {'
 bound = "sporadic_threads"
 id = "A-NO-SPORADIC"
 why = "one replenishment a sporadic thread"
-
-[[loop]]
-file = "kernel/thread/lifecycle.c"
-line = 746
-text = 'while ((thp = prp->as_borrowers)) {'
-bound = "threads"
-id = "A-THREADS"
-why = "the threads that run in the address space of the process"
-at = [747, 748, 749, 750, 751]
-
-[[loop]]
-file = "kernel/sched/dispatch.c"
-line = 791
-text = 'for (;;) {'
-bound = "sporadic_threads"
-id = "A-NO-SPORADIC"
-why = "each pass that repeats has unlinked one replenishment, one a sporadic thread"
-at = [799, 855, 856]
 
 [[loop]]
 file = "kernel/sync/rcu.c"
