@@ -103,6 +103,8 @@ def fake_run():
         m4 = mode == "m4-ipc"
         log += records("M4" if m4 else "M5", "-",
                        [[i, 100, 300, NONE if m4 else 0, 500] for i in range(n)])
+    elif mode == "cost-calib":
+        pass        # matrix.py does not look at what calibrate.py reads
     elif mode in ("m7-spin", "tickless-active"):
         k = 0 if fault == "quiet" else 60000
         log += [f"{mode}: ticks=1500000000 interrupts={k} stamped=1 records={k}"]
@@ -219,6 +221,16 @@ def main():
            not os.path.exists(f"{d}/ev/matrix.tsv"))
         ev = [r for r in rows(f"{d}/ev/bounded.tsv") if r["variant"] == "event24" and r["test"] == "ist"]
         ck("event 0x24 is per edge", all(abs(float(r["p50"]) - N * 40 / (N + 1000)) < 1e-3 for r in ev), ev)
+
+    rc, out, d = matrix("calib", "--profile", "bounded", configs="R0+i", metrics="CALIB")
+    runs = open(f"{d}/order").read().strip().split("\n") if rc == 0 else []
+    ck("CALIB: on +i with prefetch off, the load as arguments, and no summary",
+       len(runs) == 9 and not os.path.exists(f"{d}/ev") and "calibrate.py" in out and
+       all("R0+i/" in r and " rtmux.noprefetch=1" in r and
+           ("--load" in r) == ("/L1/" in r) and ("--depth=256" in r) == ("/L2/" in r)
+           for r in runs), out + str(runs))
+    rc, out, _ = matrix("calib2", configs="R0", metrics="CALIB,M5")
+    ck("CALIB with another metric: exit 2", rc == 2 and "plan of its own" in out, out)
 
     rc, out, d = matrix("quiet", configs="TX", loads="L0", metrics="M7", fault="quiet")
     ck("M7 without interrupts: count 0 with an absolute deviation, cycles NA",

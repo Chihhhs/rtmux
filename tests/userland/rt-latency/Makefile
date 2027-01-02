@@ -37,7 +37,8 @@ PROGS = $(BUILD_BASE)/rt-latency $(BUILD_BASE)/timer-jitter \
         $(BUILD_BASE)/cache-probe \
         $(BUILD_BASE)/gpio-loopback \
         $(BUILD_BASE)/sem-pair $(BUILD_BASE)/lock-probe \
-        $(BUILD_BASE)/chan-load $(BUILD_BASE)/tickless-active
+        $(BUILD_BASE)/chan-load $(BUILD_BASE)/tickless-active \
+        $(BUILD_BASE)/cost-calib
 SRCS = latency.c timer-jitter.c pi-inversion-xfail.c lkl-gate.c lkl-measure.c \
        lkl-native-test.c lkl-multi-test.c lkl-fsd-read-test.c lkl-supervisor.c \
        lkl-stale-handle-test.c lkl-contain-test.c lkl-runmask.c \
@@ -50,9 +51,10 @@ SRCS = latency.c timer-jitter.c pi-inversion-xfail.c lkl-gate.c lkl-measure.c \
        ist-drain-load.c teardown-span.c pte-span.c \
        irq-latency.c gpio-latency.c counter-calib.c \
        cache-probe.c gpio-loopback.c \
-       sem-pair.c lock-probe.c chan-load.c tickless-active.c
+       sem-pair.c lock-probe.c chan-load.c tickless-active.c \
+       cost-calib.c
 OBJS = $(SRCS:%.c=$(OBJDIR)/%.o) $(OBJDIR)/counter-loop.o \
-       $(OBJDIR)/cache-probe-icode.o
+       $(OBJDIR)/cache-probe-icode.o $(OBJDIR)/cost-calib-asm.o
 
 all: $(PROGS)
 
@@ -79,6 +81,19 @@ $(BUILD_BASE)/cache-probe: $(OBJDIR)/cache-probe.o $(OBJDIR)/cache-probe-icode.o
 	$(msg) LD $@
 	$(Q)$(LD) -nostdlib -o $@ $(CRT0_O) $(OBJDIR)/cache-probe.o \
 	    $(OBJDIR)/cache-probe-icode.o $(LIBC_SO)
+
+# cost-calib.c and cost-calib.S can not both make cost-calib.o.
+$(OBJDIR)/cost-calib-asm.o: cost-calib.S
+	@mkdir -p $(@D)
+	$(msg) AS $@
+	$(Q)$(CC) $(filter -march=% -mabi=%,$(CFLAGS)) -nostdinc $(DEPFLAGS) -c -o $@ $<
+
+$(BUILD_BASE)/cost-calib: $(OBJDIR)/cost-calib.o $(OBJDIR)/cost-calib-asm.o \
+        $(CRT0_O) $(LIBC_SO)
+	@mkdir -p $(@D)
+	$(msg) LD $@
+	$(Q)$(LD) -nostdlib -o $@ $(CRT0_O) $(OBJDIR)/cost-calib.o \
+	    $(OBJDIR)/cost-calib-asm.o $(LIBC_SO)
 
 $(BUILD_BASE)/sem-pair: $(OBJDIR)/sem-pair.o $(CRT0_O) $(LIBC_SO)
 	@mkdir -p $(@D)

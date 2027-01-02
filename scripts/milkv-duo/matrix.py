@@ -92,6 +92,8 @@ def fixture_args(r):
         return [n, "1000000", "63", "rows"] + (["load"] if load else [])
     elif mode in ("tickless-active", "m7-spin"):
         return []
+    elif mode == "cost-calib":
+        a = [f"--samples={n}"] + (["--depth=256"] if r["load"] == "L2" else [])
     else:
         a = [f"--samples={n}"]
     return a + (["--load"] if load else [])
@@ -122,6 +124,9 @@ def trace_only(k, every):
         k["samples"] = str(TRACE_OPS * every)
 
 
+CALIB_CLASSES = 17     # that cost-calib.c prints records of
+
+
 def duration(run):
     """Projected seconds of one boot: the timed part, then the records."""
     mode, args = run["mode"], run["args"]
@@ -135,6 +140,8 @@ def duration(run):
     if mode == "m6-pmu":
         return BOOT_S + 300
     n = int(args[0].split("=")[-1])
+    if mode == "cost-calib":    # a set of records for each cost class
+        return BOOT_S + CALIB_CLASSES * n * (50e-6 + RECORD_BYTES / LINE_RATE)
     each = {"chan-load": 120e-6, "m2-gpio": 120e-6, "wake-rows": 1e-3,
             "m3-wake": 1e-3}.get(mode, 50e-6)
     return BOOT_S + n * each + n * RECORD_BYTES / LINE_RATE
@@ -270,6 +277,11 @@ def main():
     if a.boots < 1:
         raise Bad("--boots must be positive")
     lists = [list(dict.fromkeys(words(x))) for x in (a.configs, a.loads, a.metrics)]
+    # Its logs are for scripts/wcet/calibrate.py, and summarize.py does not know it.
+    if "CALIB" in lists[2] and len(lists[2]) > 1:
+        raise Bad("CALIB needs a plan of its own")
+    if a.profile == "bounded" and not a.trace:  # which runs the +i build of every configuration
+        lists[0] = list(dict.fromkeys(c.removesuffix("+i") for c in lists[0]))
     every = trace_lists(a, lists)
     keys, runs = expand(read_table(a.table), *lists, a.profile, a.boots, every)
     if not keys:
@@ -328,6 +340,9 @@ def main():
     if every:
         print(f"matrix: the traces are whole boots; now scripts/wcet/decompose.py --input {a.out} "
               "--untraced <the plain runs> --output <table>")
+        return 0
+    if lists[2] == ["CALIB"]:
+        print(f"matrix: now scripts/wcet/calibrate.py --input {a.out} --output <calib.tsv>")
         return 0
     evidence = os.environ.get("EVIDENCE") or os.path.join(
         HERE, "../../docs/evidence/milkv-duo")

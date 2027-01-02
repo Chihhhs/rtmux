@@ -285,6 +285,17 @@ process consumes it by query, and the target owns the hardware-resource claim
 until it releases the returned handle's range.  An undersized query fails with
 `EMSGSIZE` before consuming any records.
 
+The calibration fixture `tests/userland/rt-latency/cost-calib.c` is a measurement
+client of this delegation, not an LKL domain.  When it is given a GPIO bank
+(`--base=`), it asks for one DesignWare GPIO record, accepts only a handle of at
+least 4 KiB at exactly that base, and maps those 4 KiB uncached by `MAP_PHYS`.
+With `--rtc`, for QEMU, it takes the goldfish RTC window the same way.  It
+attaches to no interrupt and takes no I/O privilege.  Its accesses are limited to
+timing reads of registers and writes that change nothing: zero to the
+interrupt-clear register, and to the others the value just read.  It does not seal
+itself with `_PROC_PHYS_CONTAIN`, so the limit to this range is the fixture's own
+code, not roottask enforcement.  The claim ends when the process exits.
+
 Contained or not, a process names only device space by physical address.  A
 `/dev/mem` mapping is one by physical address only when it is `MAP_SHARED`, and
 any other fails with `EINVAL`.  For

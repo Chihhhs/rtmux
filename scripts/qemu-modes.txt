@@ -14,6 +14,7 @@ cache-probe    # waived: needs the Milk-V Duo 256M
 counter-calib    # waived: needs the Milk-V Duo 256M
 gpio-loopback    # waived: needs the Milk-V Duo 256M
 chan-load    # waived: needs the Milk-V Duo 256M
+cost-calib    # waived: needs the Milk-V Duo 256M
 ipc-payload32    # waived: needs the Milk-V Duo 256M
 lock-probe    # waived: needs the Milk-V Duo 256M
 sem-pair    # waived: needs the Milk-V Duo 256M
