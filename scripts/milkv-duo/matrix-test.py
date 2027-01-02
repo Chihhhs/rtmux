@@ -194,6 +194,7 @@ def main():
         want, name = line.split()
         if hashlib.sha256(open(f"{d}/ev/{name}", "rb").read()).hexdigest() != want:
             ck(f"SHA256SUMS: {name}", False)
+    repeat(f"{d}/ev/baseline.tsv")
     before = open(f"{d}/order").read()
     rc, out, _ = matrix("all", resume=True)
     ck("a finished matrix is not run again", rc == 0 and open(f"{d}/order").read() == before, out)
@@ -299,6 +300,62 @@ def main():
         f.write(line + "\n")
     rc, out, _ = matrix("x3", configs="TX", loads="L0", metrics="M3")
     ck("a key twice in metrics.tsv: exit 2", rc == 2 and "twice" in out, out)
+
+
+def repeat(baseline):
+    """check-repeat.py on a report of summarize.py, and on changed copies of it."""
+    d = f"{tmp}/repeat"
+    os.makedirs(d)
+    base = rows(baseline)
+
+    def copy(name, change):
+        """baseline with change(row) done to each M1 row of TX"""
+        out = [dict(r) for r in base]
+        for r in out:
+            if (r["config"], r["load"], r["metric"]) == ("TX", "L0", "M1"):
+                change(r)
+        with open(f"{d}/{name}", "w", newline="") as f:
+            w = csv.DictWriter(f, base[0], delimiter="\t", lineterminator="\n")
+            w.writeheader()
+            w.writerows(r for r in out if r["status"] != "gone")
+        return f"{d}/{name}"
+
+    def run(what, *args):
+        r = subprocess.run([sys.executable, f"{HERE}/check-repeat.py", what, *args],
+                           capture_output=True, text=True, check=False)
+        return r.returncode, r.stdout + r.stderr
+
+    def scale(test, factor):
+        def change(r):
+            r["p50"] = "100000" if r["test"] != test else str(100000 * factor)
+        return change
+
+    def noise(r):
+        r["p50"], r["mad_p50"] = "100000", {"basic": "0.04", "memory": "0.025"}.get(r["test"], "0.001")
+    limits = f"{d}/limits.tsv"
+    rc, out = run("freeze", "--baseline", baseline, "--limits", f"{d}/own.tsv")
+    ck("repeat: a report of summarize.py gives eight limits", rc == 0 and len(rows(f"{d}/own.tsv")) == 8, out)
+    rc, out = run("check", "--limits", f"{d}/own.tsv", "--repeat", baseline, "--output", f"{d}/o")
+    ck("repeat: a report against itself passes", rc == 0 and "8 of 8" in out, out)
+    rc, out = run("freeze", "--baseline", copy("noisy", noise), "--limits", limits)
+    got = {r["test"]: r["limit"] for r in rows(limits)} if rc == 0 else {}
+    ck("repeat: 5 %, and twice the deviation above 2.5 % alone",
+       (got.pop("basic", 0), set(got.values())) == ("0.08", {"0.05"}), out)
+    for test, factor, want in (("message", 1.05, 0), ("message", 0.95, 0), ("message", 1.0501, 1),
+                               ("message", 0.9499, 1), ("basic", 1.08, 0), ("basic", 0.919, 1)):
+        rc, out = run("check", "--limits", limits, "--repeat", copy("again", scale(test, factor)),
+                      "--output", f"{d}/o")
+        ck(f"repeat: {test} at {factor}: exit {want}",
+           rc == want and (not want or f"FAIL {test}" in out), out)
+    rc, out = run("freeze", "--baseline", baseline, "--limits", limits)
+    ck("repeat: frozen limits stay: exit 2", rc == 2 and "frozen" in out, out)
+    for name, change, say in (
+            ("TXM is known", lambda r: r.update(config="TXM"), "has TXM"),
+            ("a test is missing", lambda r: r.update(status="gone") if r["test"] == "memory" else None,
+             "lacks memory"),
+            ("two boots", lambda r: r.update(boots="2"), "three boots")):
+        rc, out = run("freeze", "--baseline", copy("bad", change), "--limits", f"{d}/no")
+        ck(f"repeat: {name}: exit 2", rc == 2 and say in out and not os.path.exists(f"{d}/no"), out)
 
 
 def traced():
