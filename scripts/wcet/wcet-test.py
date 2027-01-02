@@ -111,7 +111,7 @@ def calibrate():
 # ---- ipath.py
 
 SRC = """
-    .globl start, outer, inner, callee, part, twice, again, table, odd, mid, panic, stop
+    .globl start, outer, inner, callee, part, twice, again, table, odd, mid, panic, stop, held, held2
 start:                      # nested loops: 3 turns of 4 turns
     li      a0, 4
 outer:
@@ -146,7 +146,19 @@ part:
     ret
 again:                      # recursion
     addi    sp, sp, -16
+    beqz    a0, 1f
     call    again
+1:  ret
+held:                       # two windows with interrupts off
+    csrci   sstatus, 2
+    csrsi   sstatus, 2
+held_end:
+    ret
+held2:
+    csrci   sstatus, 2
+    nop
+    csrsi   sstatus, 2
+held2_end:
     ret
 table:
     jalr    ra, 0(a0)
@@ -166,7 +178,7 @@ stop:
 """
 COSTS = {"alu": 1, "load": 1000, "store": 1000, "branch": 10, "mul": 100, "div": 10 ** 6,
          "csr": 7, "csr:sepc": 5, "sret": 3, "miss": 0, "wb": 0, "walk": 0, "hw": 40}
-PATHS = ("config build path segment endpoint lock_class entry exit elf sha256 load irq")
+PATHS = ("config build path segment endpoint lock_class entry exit elf sha256 load irq symbol")
 
 
 def ipath():
@@ -188,11 +200,12 @@ def ipath():
     loops = [("x.elf", "outer", "n - 1", "x.S", "-", "A1", "Asserted"),
              ("x.elf", "inner", "n", "x.S", "x.c", "P1", "Proven")]
 
-    def tables(*paths, params=(), loop=loops, indirect=(), sites=(), cache=()):
-        put("paths", PATHS, *[("R0", "+i") + p for p in paths])
+    def tables(*paths, params=(), loop=loops, indirect=(), sites=(), cache=(), ids=()):
+        put("paths", PATHS, *[("R0", "+i") + p + ("-",) * (11 - len(p)) for p in paths])
         put("loops", "elf address bound source evidence_file evidence_id status", *loop)
-        put("params", "load name value", ("*", "horizon", 100000), ("*", "n", 1),
-            ("L0", "n", 4), *params)
+        rows = ("*", "horizon", 100000), ("*", "n", 1), ("L0", "n", 4), *params
+        put("params", "load name value" + " evidence_id" * bool(ids),
+            *[r + ((dict(ids).get(r[1], "-"),) if ids else ()) for r in rows])
         put("indirect", "elf address targets", *indirect)
         put("sites", "elf address class", *sites)
         put("cache", "elf address access drops argument", *cache)
@@ -238,7 +251,8 @@ def ipath():
             ("a cycle with two entries", dict(entry="odd"), "two entries"),
             ("no target set", dict(entry="table"), "without a target set"),
             ("no loop row", dict(entry="start", loop=loops[:1]), "without a bound"),
-            ("an exit that is not reached", dict(entry="leaf", leave="sret"), "not reached")):
+            ("an exit that is not reached", dict(entry="leaf", leave="sret"), "not reached"),
+            ("a function that never returns", dict(entry="panic"), "not reached")):
         rc, out, _ = one(**kw)
         ck(f"ipath: {name}: exit 1", rc == 1 and say in out, out)
     costs(leave="mul")
@@ -257,16 +271,59 @@ def ipath():
             ("ist", "C_claim", "service", "-", "stop", "sret") + part,
             ("ist", "C_ready", "wake", "-", "leaf", "ret") + part,
             ("tick", "tick", "source", "-", "leaf", "ret") + part,
-            ("ist", "hold", "irqoff", "3", "leaf", "ret") + part]
+            ("ist", "hold", "irqoff", "3", "held", "held_end") + part,
+            ("ist", "hold", "irqoff", "4", "held2", "held2_end") + part]
     tables(*rows, params=irq)
     rc, out, b = go()
-    got = {x["endpoint"]: x["bound"] for x in b}
+    got = {x["endpoint"]: x["bound"] for x in b if x["lock_class"] != "4"}
     # trap 40 + 230. service 285: +(1+2)*12 = 321, still 2 periods. wake 297: +36 = 333.
     ck("ipath: alternatives, sums, and interference at its fixed point",
-       got == {"trap": "270", "service": "321", "wake": "333", "irqoff": "12"}, (out, b))
+       got == {"trap": "270", "service": "321", "wake": "333", "irqoff": "14"}, (out, b))
     ck("ipath: every iteration is written", rc == 0 and [
         x["cycles"] for x in get("steps") if x["endpoint"] == "wake"] == ["297", "333"])
     shutil.copy(f"{tmp}/bounds-R0.tsv", f"{tmp}/good.tsv")
+    two = [(*x[:2], "@tick+@tick") if x[1].endswith("cost") else x for x in irq]
+    tables(*rows, params=two)
+    rc, out, b = go()
+    ck("ipath: a source that is two segments long", rc == 0 and {  # 285 + 3 * 24
+        x["endpoint"]: x["bound"] for x in b}["service"] == "357", (out, b))
+    tables(*rows, params=irq, ids=[("irq.tick.spacing", "A9")])
+    rc, out, b = go()
+    ck("ipath: the assumption of a source is in every bound that it delays, and no other",
+       rc == 0 and {x["endpoint"] for x in b if "A9=1" in x["assumptions"]} == {"service", "wake"},
+       (out, b))
+    tables(*rows, params=irq, ids=[("n", "A9")])
+    rc, out, _ = go()
+    ck("ipath: an assumption of a parameter of no source: exit 2", rc == 2 and "source only" in out,
+       out)
+    # One loop, with a row for the path tick and one for all others: a bound needs both.
+    tables(("p", "s", "rt", "-", "start", "ret") + part,
+           ("tick", "tick", "source", "-", "start", "ret") + part,
+           params=irq[:1] + [("*", "irq.tick.spacing", 10000)] + irq[2:3] +
+           [("*", "irq.tick.delays", "rt")])
+    put("loops", "elf address bound source evidence_file evidence_id status kind paths",
+        *[x + ("loop", "-") for x in loops], loops[0][:5] + ("A7", "Asserted", "loop", "tick"))
+    rc, out, b = go()
+    ck("ipath: two rows for one loop, the path's and the source's, are both named",
+       rc == 0 and b[0]["assumptions"] == "A1=1,A7=1,P1=1" and b[0]["asserted"] == "2", (out, b))
+    # A site without a row: no class has a bound. An open one: only its own has none.
+    for name, use, want in (
+            ("a window that no row names", rows[:-1], {"3": "irqoff-part"}),
+            ("an open window", rows[:-1] + [
+                ("ist", "hold", "irqoff", "4", "open:why", "-", "x.elf", sha, "L0", "off", "held2")],
+             {"3": "irqoff", "4": "irqoff-part"}),
+            ("an open window beside one that is analyzed", rows + [
+                ("ist", "hold", "irqoff", "4", "open:why", "-", "x.elf", sha, "L0", "off", "held2")],
+             {"3": "irqoff", "4": "irqoff-part"})):
+        tables(*use, params=irq)
+        rc, out, b = go()
+        ck(f"ipath: {name}: a part, no bound", rc == 0 and {
+            x["lock_class"]: x["endpoint"] for x in b if x["lock_class"] != "-"} == want, (out, b))
+    tables(*rows[:3], ("ist", "W_x", "service", "-", "open:why", "-") + part, *rows[3:], params=irq)
+    rc, out, b = go()
+    ck("ipath: what is open stays open in the later endpoints", rc == 0 and [
+        x["endpoint"] for x in b if x["lock_class"] == "-"] == [
+            "trap", "service-part", "wake-part"], (out, b))
     tables(*rows, params=irq[:1] + [("*", "irq.tick.spacing", 12)] + irq[2:])
     rc, out, _ = go()
     ck("ipath: a source that never lets go: exit 1", rc == 1 and "horizon" in out, out)
@@ -351,14 +408,14 @@ def predict():
 def validate(sha):
     cols = "config load metric variant test build profile status unit max elf_sha256"
 
-    def go(t3=300, profile="bounded", elf=sha, unit="cycle", held=12, drop=False):
+    def go(t3=300, profile="bounded", elf=sha, unit="cycle", held=14, drop=False):
         rows = [("R0", "L0", "M2", "ist", e, "+i", profile, "ok", unit, v, elf)
                 for e, v in (("t1", 0), ("t2", 321), ("t3", t3))]
         rows.append(("R0", "L0", "M6", "irqoff", "ist", "+i", profile, "ok", "cycle", held, elf))
         put("bounded.tsv", cols, *rows)
         put("irqoff.tsv", "config load metric variant test build profile class max",
             *[("R0", "L0", "M6", "irqoff", "ist", "+i", profile, c, v)
-              for c, v in ((3, 5), (3, held)) + (((4, 1),) if drop else ())])
+              for c, v in ((3, 5), (3, held)) + (((5, 1),) if drop else ())])
         rc, out = run("validate.py", "--matrix", "bounded.tsv", "--bounds", "good*.tsv",
                       "--output", "v.tsv")
         return rc, out
@@ -366,11 +423,11 @@ def validate(sha):
     v = {r["endpoint"]: r for r in get("v.tsv")} if rc == 0 else {}
     ck("validate: maxima at or below the bounds of ipath.py", rc == 0 and
        (v["trap"]["bound_over_observed"], v["service"]["bound_over_observed"],
-        v["irqoff"]["observed"]) == ("n/a", "1", "12"), (out, v))
+        v["irqoff"]["observed"]) == ("n/a", "1", "14"), (out, v))
     rc, out = go(t3=334)
     ck("validate: one cycle above: exit 1, and the row is kept", rc == 1 and any(
         r["verdict"] == "ABOVE" and r["bound"] == "333" for r in get("v.tsv")), out)
-    ck("validate: a lock class above its bound: exit 1", go(held=13)[0] == 1)
+    ck("validate: a lock class above its bound: exit 1", go(held=15)[0] == 1)
     ck("validate: another ELF: exit 2", go(elf="f" * 64)[0] == 2)
     ck("validate: another unit: exit 2", go(unit="time tick")[0] == 2)
     rc, out = go(drop=True)
