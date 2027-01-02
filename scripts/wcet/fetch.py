@@ -220,11 +220,9 @@ class Fetch:
         self.resident = frozenset()
 
     def enter(self, a):
-        """A segment begins at a. Is that new?"""
-        new = a not in self.leaders or None not in self.into[a]
+        """A segment begins at a."""
         self.leaders.add(a)
         self.into[a].add(None)
-        return new
 
     def mapped(self):
         """Do the virtual addresses tell the sets? Only the kernel's own mapping is fixed."""

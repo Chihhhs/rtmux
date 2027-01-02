@@ -200,6 +200,33 @@ dev:
     lw      a0, 0(a0)
     ret
 """
+GATES = """
+    .globl gates, fork, gate1, gate2, dead, lost, lost_jump
+gates:                      # two places that turn interrupts on, one behind the other
+    csrci   sstatus, 2
+fork:
+    beqz    a0, gate2
+gate1:
+    csrsi   sstatus, 2
+gate1_end:
+    mul     a0, a0, a0
+    mul     a0, a0, a0
+gate2:
+    mul     a0, a0, a0
+gate2_on:
+    csrsi   sstatus, 2
+gate2_end:
+    ret
+dead:                       # the call never comes back
+    beqz    a0, 1f
+    call    lost
+1:  ret
+lost:
+    beqz    a2, lost_jump
+    j       panic
+lost_jump:
+    jr      a1
+"""
 USER = """
     .globl start
 start:                      # no sret here, so the ecall is a program's
@@ -434,8 +461,79 @@ def ipath():
             ("M4", "rt", "-"): "12"} and ("ist", "trap-part", "-") in got and
        "pa_blocks" in got["irqoff", "irqoff-none", "4"]["reason"], (out, b))
     shutil.copy(f"{tmp}/bounds-R0.tsv", f"{tmp}/partial.tsv")
+    rows_of(tables, go)
     cache(one, costs)
     return sha
+
+
+def rows_of(tables, go):
+    """The columns of paths.tsv that say what a row leaves out, and what it rests on."""
+    with open(f"{tmp}/g.S", "w") as f:
+        f.write(SRC + GATES)
+    subprocess.run([CC, "-march=rv64gc", "-mabi=lp64d", "-nostdlib", "-static",
+                    "-Wl,-Ttext=0x10000,-e,start,--no-relax", "-o", f"{tmp}/g.elf", f"{tmp}/g.S"],
+                   check=True)
+    with open(f"{tmp}/g.elf", "rb") as f:
+        part = "g.elf", hashlib.sha256(f.read()).hexdigest(), "L0", "off"
+    tables(loop=[("g.elf", "outer", "n - 1", "x.S", "-", "A1", "Asserted"),
+                 ("g.elf", "inner", "n", "x.S", "x.c", "P1", "Proven")])
+
+    def rows(*paths, cut=(), to=()):
+        put("paths", PATHS + " stops ways rests", *[
+            ("R0", "+i") + p + part + ("-", p[3]) + tuple(kw.get(x, "-") for x in (
+                "stops", "ways", "rests")) for *p, kw in paths for p in [tuple(p)]])
+        put("excluded", "elf address excluded source evidence_id status", *cut)
+        put("indirect", "elf address targets evidence_id", *to)
+        rc, out, b = go("--excluded", "excluded")
+        return rc, out, [x for x in b if x["load"] == "L0"]
+    stops = {"stops": "gate1,gate2_on"}
+    for name, leave, kw, want in (
+            ("without stops a way passes the first gate", "gate2_end", {}, "331"),
+            ("stops: not any more", "gate2_end", stops, "124"),  # 7 + 10 + 100 + 7
+            ("stops: the first gate keeps its exit", "gate1_end", stops, "24"),
+            ("ways: the branch goes one way", "gate2_end", {"ways": "fork:gate2"}, "124")):
+        rc, out, b = rows(("p", "s", "rt", "-", "gates", leave, kw))
+        ck(f"ipath: {name}", rc == 0 and b[0]["bound"] == want, (out, b))
+    for name, leave, kw, say in (
+            ("ways: what the other way leads to is not reached", "gate1_end",
+             {"ways": "fork:gate2"}, "not reached"),
+            ("ways: no successor of the branch", "gate2_end", {"ways": "fork:gate2_on"}, "no branch"),
+            ("rests: a branch without a row in excluded", "ret", {"rests": "callee"}, "rests on")):
+        rc, out, b = rows(("p", "s", "rt", "-", "gates", leave, kw))
+        ck(f"ipath: {name}: exit 1", rc == 1 and say in out, out)
+    cut = [("g.elf", "fork", "gate1", "x.S", "A7", "Asserted")]
+    rc, out, b = rows(("p", "s", "rt", "-", "leaf", "ret", {"rests": "fork"}), cut=cut)
+    ck("ipath: what a row rests on is in its assumptions", rc == 0 and "A7=1" in b[0]["assumptions"],
+       (out, b))
+    rc, out, b = rows(("p", "s", "rt", "-", "start", "ret", {}), ("p", "s", "rt", "-", "twice", "ret", {}))
+    ck("ipath: the largest row of a segment, and the assumptions of all", rc == 0 and
+       b[0]["bound"] in ("2058", "2056") and b[0]["assumptions"] == "A1=1,P1=1", (out, b))
+    rc, out, b = rows(("p", "s", "rt", "-", "dead", "ret", {}),
+                      cut=[("g.elf", "lost", "lost_jump", "x.S", "A7", "Asserted")],
+                      to=[("g.elf", "lost_jump", "panic", "E9")])
+    ck("ipath: that a call never returns rests on the jump, not on the excluded branch",
+       rc == 0 and b[0]["bound"] == "20" and "E9=1" in b[0]["assumptions"] and
+       "A7" not in b[0]["assumptions"], (out, b))
+    rc, out, b = rows(
+        ("irqoff", "hold", "irqoff", "3", "held", "held_end", {}),
+        ("irqoff", "hold", "irqoff", "3", "gates", "gate2_end", stops),
+        ("irqoff", "hold", "irqoff", "4", "inside:why", "-", {"at": "held2"}))
+    ck("ipath: an inside row without its place is no answer for a window", rc == 0 and
+       b[0]["endpoint"] == "irqoff-part", (out, b))
+    with open(f"{tmp}/paths", encoding="utf-8") as f:
+        text = f.read().split("\n")
+    k = (PATHS + " stops ways rests").split().index("symbol")
+    for n, line in enumerate(text):
+        if "inside:why" in line:
+            x = line.split("\t")
+            x[k] = "held2"
+            text[n] = "\t".join(x)
+    with open(f"{tmp}/paths", "w", encoding="utf-8") as f:
+        f.write("\n".join(text))
+    rc, out, b = go("--excluded", "excluded")
+    ck("ipath: a window inside another one costs nothing and leaves nothing open", rc == 0 and [
+        (x["endpoint"], x["lock_number"], x["bound"]) for x in b if x["load"] == "L0"] == [
+            ("irqoff", "3", "124")], (out, b))
 
 
 # ---- the fetch model
@@ -745,6 +843,8 @@ def names():
         "--cache-model"} == {o for o, _ in used} and all(
             o in helped and os.path.exists(f"{docs}/{f}") for o, f in used), used)
     at = t.read(f"{docs}/sites.tsv", ("elf", "address", "class"))
+    with open(f"{docs}/calibration.md", encoding="utf-8") as f:
+        text = f.read()
     ck("names: every device class is in the list of what to measure",
        at and all(r["class"] in text for r in at), at)
     try:
@@ -851,6 +951,184 @@ def loaded():
     ck("loaded: only a clean commit is looked for", got == ["", commit, "", ""], got)
 
 
+WINDOWS = """
+    .globl _start
+_start:                     # interrupts are on here
+    call    outer
+    call    taken
+    call    caller
+    call    plain
+    call    knot
+    ret
+outer:                      # a window, and a second csrci inside it
+    addi    sp, sp, -16
+    sd      ra, 8(sp)
+outer_off:
+    csrci   sstatus, 2
+    call    lock
+    call    inner
+    call    unlock
+    ld      ra, 8(sp)
+    addi    sp, sp, 16
+    ret
+inner:
+inner_off:
+    csrci   sstatus, 2
+    ret
+lock:
+    lla     a5, depth
+    lbu     a4, 0(a5)
+    addiw   a4, a4, 1
+    sb      a4, 0(a5)
+    ret
+unlock:
+    lla     a5, depth
+    lbu     a4, 0(a5)
+    addiw   a4, a4, -1
+    zext.b  a4, a4
+    sb      a4, 0(a5)
+unlock_fork:
+    bnez    a4, 1f
+unlock_on:
+    csrsi   sstatus, 2
+unlock_end:
+1:  ret
+taken:                      # its address is a value, so interrupts can be on
+taken_off:
+    csrci   sstatus, 2
+taken_on:
+    csrsi   sstatus, 2
+    ret
+grab:                       # returns with interrupts off
+grab_off:
+    csrci   sstatus, 2
+    ret
+caller:
+    mv      s1, ra
+caller_call:
+    jal     grab
+caller_on:
+    csrsi   sstatus, 2
+    jr      s1
+plain:                      # a store that the walk does not understand
+    mv      s1, ra
+plain_off:
+    csrci   sstatus, 2
+    lla     a5, depth
+    sb      a0, 0(a5)
+    call    unlock
+    jr      s1
+knot:                       # two functions that call each other, one turns interrupts on
+    addi    sp, sp, -16
+    sd      ra, 8(sp)
+knot_off:
+    csrci   sstatus, 2
+    call    knot_a
+    ld      ra, 8(sp)
+    addi    sp, sp, 16
+    ret
+knot_a:
+    addi    sp, sp, -16
+    sd      ra, 8(sp)
+    beqz    a0, 1f
+    call    knot_b
+1:
+knot_on:
+    csrsi   sstatus, 2
+    ld      ra, 8(sp)
+    addi    sp, sp, 16
+    ret
+knot_b:
+    addi    sp, sp, -16
+    sd      ra, 8(sp)
+    beqz    a1, 1f
+    call    knot_a
+1:  ld      ra, 8(sp)
+    addi    sp, sp, 16
+    ret
+sized:
+    mv      s1, ra
+    li      a2, 24
+call_24:
+    jal     fill
+    beqz    a0, 1f
+    li      a2, 40
+call_40:
+    jal     fill
+1:  mv      a2, a3
+call_any:
+    jal     fill
+    li      a2, -1
+call_neg:
+    jal     fill
+    jr      s1
+fill:
+    ret
+    .data
+    .balign 8
+pointer: .dword taken
+depth:  .byte 0
+"""
+
+
+def windows():
+    """Where a window begins and ends, in the generator."""
+    spec = importlib.util.spec_from_file_location("gen_tables", f"{HERE}/gen-tables.py")
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    with open(f"{tmp}/w.S", "w") as f:
+        f.write(WINDOWS)
+    subprocess.run([CC, "-march=rv64g", "-mabi=lp64d", "-nostdlib", "-static",
+                    "-Wl,-Ttext=0x10000,--no-relax", "-o", f"{tmp}/w.elf", f"{tmp}/w.S"],
+                   check=True)
+    # no compressed instructions, like the kernel
+    im = gen.Image(f"{tmp}/w.elf")
+    at = im.data_symbols()
+    fns = {"_start", "outer", "inner", "lock", "unlock", "taken", "grab", "caller", "plain",
+           "knot", "knot_a", "knot_b", "sized", "fill"}
+    im.starts = sorted(at[f] for f in fns)  # a label is no function
+    pointers = gen.Tables.pointers(im)
+
+    def window():
+        w = gen.Window(im, at["depth"], gen.Finder(im.elf, {}))
+        w.index(pointers)
+        return w
+    begins = window().outermost(pointers, set())
+    ck("windows: only the one inside another begins none", begins == {
+        at[x] for x in ("outer_off", "taken_off", "grab_off", "plain_off", "knot_off")},
+       sorted(im.name(a) for a in begins))
+    w = window()
+    (entry, ends, ways), = (got := w.run(at["outer_off"]))[0]
+    ck("windows: it ends at the outermost unlock, and the fork there goes one way",
+       not got[1] and entry == at["outer_off"] and ends == {at["unlock_on"]} and
+       ways == {(at["unlock_fork"], at["unlock_on"])}, got)
+    holds, why, _ = w.run(at["grab_off"])
+    ck("windows: one that returns goes on in the caller", not why and [x[:2] for x in holds] == [
+        (at["grab_off"], set()), (at["caller_call"], {at["caller_on"]})], (holds, why))
+    w.taken = w.taken | {at["grab"]}
+    w.ups = {}
+    ck("windows: but not when it can be called through a pointer", any(
+        "through a pointer" in x for x in w.run(at["grab_off"])[1]))
+    ck("windows: a depth that is not known leaves it open", any(
+        "depth is not known" in x for x in w.run(at["plain_off"])[1]))
+    for first in ("knot_a", "knot_b"):  # the second asks what the first one left behind
+        w = window()
+        got = [w.call(at[x], 0)[0] for x in (first, {"knot_a": "knot_b"}.get(first, "knot_a"))]
+        ck(f"windows: recursion, {first} first: both see the end", got == [{at["knot_on"]}] * 2, got)
+    tables = gen.Tables.__new__(gen.Tables)
+    tables.before, tables.callers = {}, w.callers
+    ask = {"size_at": [("w.S", 1, "-", "N")]}
+    for name, calls, want in (("the largest constant", ("call_24", "call_40"), (40, set(), None)),
+                              ("one that is not known", ("call_24", "call_any"), (0, set(), "call_any")),
+                              ("a negative one", ("call_24", "call_neg"), (0, set(), "call_neg"))):
+        im.frames.update({at[x]: [("sized", "w.S", 2)] for x in calls})
+        got = tables.sizes(im, at["fill"], {at[x] for x in calls}, set(), ask)
+        ck(f"windows: the length of a call: {name}", got == (*want[:2], at.get(want[2])), got)
+    im.frames[at["call_any"]] = [("sized", "w.S", 1)]
+    got = tables.sizes(im, at["fill"], {at["call_24"], at["call_any"]}, set(), ask)
+    ck("windows: the length of a call: one that the source line names", got == (24, {"N"}, None), got)
+
+
 def main():
     try:
         subprocess.run([CC, "--version"], capture_output=True, check=True)
@@ -864,6 +1142,7 @@ def main():
         validate(sha)
         names()
         loaded()
+        windows()
     finally:
         shutil.rmtree(tmp)
     return failed

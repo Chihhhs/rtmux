@@ -35,13 +35,22 @@ Tables (TSV; an address is hexadecimal or symbol+offset):
             has no cost. Rows of one segment are alternatives and the largest counts; the segments of an endpoint add up, and so do the endpoints
             trap, service and wake, in that order. Endpoint irqoff gives one
             bound a lock class; the class RAW is for windows without a lock.
+            An entry `inside:<why>` in endpoint irqoff says that no window begins at the
+            instruction in column symbol, as another one contains it. It costs nothing.
             An entry `open:<why>` says that something which belongs to the
             endpoint is not analyzed. Such an endpoint, and every later one that
             adds it, is written as <endpoint>-part: the sum of what is there, and
             no bound. So is every irqoff class while an instruction of an ELF that
             clears sstatus.SIE is the entry of no irqoff row. An optional column
             lock_number has the number of the class in enum lock_class; it goes to
-            the output, where validate.py needs it.
+            the output, where validate.py needs it. Two more optional columns hold lists
+            of addresses. stops: instructions behind which the run is no longer part of
+            the row, as it has turned interrupts on, so no way to the exit goes on
+            after one, but for one that stands right before the exit. ways: pairs
+            <branch>:<successor>, the only way that the branch goes in this row, as the
+            code before it decides; nothing is assumed. rests: excluded
+            branches that the choice of entry and exit rests on, counted like
+            those that the search met.
   loops     elf address bound source evidence_file evidence_id status [kind] [paths].
             address is the loop header, bound how often its back edges are taken,
             an integer expression over params. status: Proven, Checked (bounded)
@@ -317,7 +326,7 @@ class Paths:
     """
 
     def __init__(self, elf, costs, bounds, targets, sites, hits, regions=None, cuts=None,
-                 totals=None, counts=None, shared=None):
+                 totals=None, counts=None, shared=None, stops=(), ways=None):
         self.totals, self.counts, self.shared = totals or {}, counts or {}, shared or {}
         self.elf, self.costs, self.bounds, self.targets = elf, costs, bounds, targets
         self.sites, self.hits, self.regions, self.cuts = sites, hits, regions or {}, cuts or {}
@@ -325,11 +334,21 @@ class Paths:
             i = elf.insns.get(a)
             if not i or i.op not in BRANCH or x not in (int(i.args[-1], 16), a + i.size):
                 raise t.Failed(f"{elf.where(a)}: no branch to {x:x} that could be excluded")
-        self.plain = Paths(elf, costs, {}, targets, {}, {}) if self.cuts else None
+        self.flows = {}  # of flow(), for explore()
+        self.ways = ways or {}
+        for a, x in self.ways.items():
+            i = elf.insns.get(a)
+            if not i or i.op not in BRANCH or x not in (int(i.args[-1], 16), a + i.size):
+                raise t.Failed(f"{elf.where(a)}: no branch that goes to {x:x}")
+        self.stops = frozenset(stops)
+        self.behind = {a + elf.insns[a].size for a in self.stops}
+        self.plain = Paths(elf, costs, {}, targets, {}, {}, stops=stops, ways=ways) \
+            if self.cuts else None
         self.returns, self.known, self.shape, self.reach = set(), set(), {}, {}
         self.whole, self.jumps = {}, {}
         self.fetch, self.reload = None, collections.Counter()  # see fetch.py
         self.feet, self.scoped = {}, False  # {(entry, goal): the lines it can fetch}
+        self.entered = set()
         self.weights = {}  # of run(), where nothing else changes them
         self.forget()
 
@@ -423,7 +442,7 @@ class Paths:
         if f in self.known:  # settled, so what its callees do is fixed
             if f not in self.whole:
                 self.whole[f] = self.explore(f)
-            if goal not in self.whole[f]:
+            if goal not in self.whole[f] and goal not in self.behind:
                 return self.whole[f]
         return self.explore(f, goal)
 
@@ -436,13 +455,20 @@ class Paths:
             if a == goal:
                 seen[a] = [], [], False
                 continue
-            i = self.elf.insns.get(a)
-            try:
-                seen[a] = self.flow(i) if i else None
-            except t.Failed:
-                seen[a] = None
+            if a not in self.flows:
+                i = self.elf.insns.get(a)
+                try:
+                    self.flows[a] = self.flow(i) if i else None
+                except t.Failed:
+                    self.flows[a] = None
+            seen[a] = self.flows[a]
+            if a in self.ways:
+                seen[a] = [n for n in seen[a][0] if n == self.ways[a]], [], False
             if seen[a]:
                 nxt, calls, _ = seen[a]
+                if a in self.stops:
+                    nxt = [n for n in nxt if n == goal]
+                    seen[a] = nxt, [], False
                 if not calls or any(c in self.returns for c in calls):
                     queue += nxt
         return seen
@@ -496,7 +522,7 @@ class Paths:
             todo = self.closure(f)
             hit = set()
             for g in todo:
-                seen = self.walk(g)
+                seen = self.walk(g, goal if goal in self.behind else None)
                 if goal in seen or None in seen.values() or (
                         goal == "sret" and any(self.elf.insns[a].op == "sret" for a in seen)):
                     hit.add(g)
@@ -512,13 +538,15 @@ class Paths:
         """can_reach, and note what a No depends on: targets and excluded branches."""
         yes = self.can_reach(f, goal)
         if not yes:
-            if f not in self.jumps:
-                self.jumps[f] = {a for g in self.closure(f)
-                                 for a in self.walk(g).keys() & self.targets.keys()}
-            self.used_targets |= self.jumps[f]
-        if not yes and self.plain and self.plain.can_reach(f, goal):
-            for g in self.plain.closure(f):
-                self.used_cuts |= self.plain.walk(g).keys() & self.cuts.keys()
+            # without the excluded branches, if it is a No without them, too
+            by = self if not self.plain or self.plain.can_reach(f, goal) else self.plain
+            if f not in by.jumps:
+                by.jumps[f] = {a for g in by.closure(f)
+                               for a in by.walk(g).keys() & by.targets.keys()}
+            self.used_targets |= by.jumps[f]
+            if self.plain and by is self:
+                for g in self.plain.closure(f):
+                    self.used_cuts |= self.plain.walk(g).keys() & self.cuts.keys()
         return yes
 
     # ---- the longest path
@@ -1029,7 +1057,7 @@ class Model:
         for r in self.params:
             if r["evidence_id"] not in ("", "-") and not r["name"].startswith("irq."):
                 raise t.Invalid(f"{a.params}: {r['name']}: evidence_id is for a source only")
-        self.elfs, self.solvers = {}, {}
+        self.elfs, self.solvers, self.fetches = {}, {}, {}
         self.shape = fetch.Shape(a.cache_shape, a.cache_model, a.cache_system) \
             if a.cache_shape else None
 
@@ -1046,10 +1074,10 @@ class Model:
         p.update({r["name"]: r[column] for r in self.params if r["load"] == load})
         return p
 
-    def solver(self, e, load, path):
+    def solver(self, e, load, path, stops=frozenset(), ways=frozenset()):
         """The search for the rows of a path: an excluded branch may hold for some only."""
         scoped = {p for r in self.excluded + self.loops if r["paths"] != "-" for p in r["paths"].split(",")}
-        key = e.path, load, path if path in scoped else "-"
+        key = e.path, load, path if path in scoped else "-", stops, ways
         if key in self.solvers:
             return self.solvers[key]
         params = self.of_load(load)
@@ -1097,7 +1125,8 @@ class Model:
             hits[e.address(r["address"]), r["access"]] = r["drops"].split(",")
         s = Paths(e, self.costs, bounds, targets,
                   {e.address(r["address"]): r["class"] for r in mine(self.sites)}, hits,
-                  regions, {a: c[0] for a, c in cuts.items()}, totals, counts, shared)
+                  regions, {a: c[0] for a, c in cuts.items()}, totals, counts, shared, stops,
+                  dict(ways))
         s.evidence = {("turns", a): x[1:] for a, x in (
             *bounds.items(), *regions.items(), *totals.items())}
         s.evidence.update({("count", a): c[1:] for a, c in counts.items()})
@@ -1105,21 +1134,36 @@ class Model:
         s.evidence.update({("to", e.address(r["address"])): ("", r["evidence_id"])
                            for r in mine(self.indirect)})
         if self.shape:
-            s.fetch = fetch.Fetch(e, self.shape, targets)
+            if e.path not in self.fetches:
+                self.fetches[e.path] = fetch.Fetch(e, self.shape, targets)
+            s.fetch = self.fetches[e.path]
         self.solvers[key] = s
         return s
 
     def run(self, r, load, root, scoped=False):
         """(the search, its result) of a row, with rule `resident` of fetch.py or not."""
         path = os.path.join(root, r["elf"])
-        s = self.solver(self.elf(path, r["sha256"]), load, r["path"])
+        e = self.elf(path, r["sha256"])
+
+        def listed(column):
+            return frozenset(e.address(x) for x in r.get(column, "-").split(",") if x != "-")
+        ways = frozenset(tuple(map(e.address, x.split(":"))) for x in
+                         r.get("ways", "-").split(",") if x != "-")
+        if any(len(x) != 2 for x in ways):
+            raise t.Invalid(f"{r['segment']}: ways is no list of <branch>:<successor>")
+        s = self.solver(e, load, r["path"], listed("stops"), ways)
         s.forget()
+        if listed("rests") - s.cuts.keys():
+            raise t.Failed(f"{r['segment']}: it rests on a branch that excluded has no row for")
+        s.used_cuts |= listed("rests")
         goal, entry = r["exit"], s.elf.address(r["entry"])
         if goal not in ("ret", "sret"):
             s.charge_goal = goal.startswith("after:")
             goal = s.elf.address(goal.removeprefix("after:"))
         if s.fetch:
-            if s.fetch.enter(entry):
+            s.fetch.enter(entry)
+            if entry not in s.entered:  # a weight from before may not know of it
+                s.entered.add(entry)
                 s.weights = {}
             s.fetch.resident = frozenset()
         s.scoped = scoped
@@ -1178,7 +1222,7 @@ def unlisted_windows(m, rows, root):
     for r in mine:
         path = os.path.join(root, r["elf"])
         # the `symbol` of an open row says where it is
-        at = r["entry"] if not r["entry"].startswith("open:") else r.get("symbol", "-")
+        at = r.get("symbol", "-") if r["entry"].startswith(("open:", "inside:")) else r["entry"]
         if at != "-":
             listed[path, r["sha256"]].add(at)
     n = 0
@@ -1227,8 +1271,10 @@ def price(m, rows, load, root):
             except t.Failed as e:
                 failed[key].append(f"{r['path']} {r['segment']}: {e}")
                 continue
-            if r["segment"] not in segs or segs[r["segment"]][0].cycles < got[0].cycles:
-                segs[r["segment"]] = got
+            old = segs.get(r["segment"])
+            if old:  # that the other row is no longer rests on what that one rests on
+                got = (largest((old[0], got[0])), {**old[1], **got[1]}, got[2])
+            segs[r["segment"]] = got
         cuts[holds] = m.shape.reload() if m.shape else collections.Counter()
     return found, gaps, failed, cuts
 
@@ -1241,7 +1287,8 @@ def longest_hold(found, gaps, failed, missing):
         missing.append(f"W_off: {open_} interrupts-off windows have no bound")
     if not holds:
         raise t.Failed("no interrupts-off window has a cost")
-    return max(holds, key=lambda x: x[0].cycles)
+    evidence = {k: v for x in holds for k, v in x[1].items()}
+    return max(holds, key=lambda x: x[0].cycles)[0], evidence, None
 
 
 def bounds(a):
@@ -1249,7 +1296,7 @@ def bounds(a):
     build = "+i" if plus_i else "plain"
     rows = [r for r in t.read(a.paths, (
         "config", "build", "path", "segment", "endpoint", "lock_class", "entry", "exit",
-        "elf", "sha256", "load", "irq"), ("lock_number",))
+        "elf", "sha256", "load", "irq"), ("lock_number", "stops", "ways", "rests"))
         if r["config"] == base and r["build"] == build]
     if not rows:
         raise t.Invalid(f"{a.paths} has no path of {a.config}")
@@ -1265,6 +1312,7 @@ def bounds(a):
     loads = list(dict.fromkeys(x for r in rows for x in r["load"].split(",")))
     out, trail, bad = [], [], []
     unlisted = unlisted_windows(m, rows, root)
+    rows = [r for r in rows if not r["entry"].startswith("inside:")]
     for load in loads:
         found, gaps, failed, cuts = price(
             m, [r for r in rows if load in r["load"].split(",")], load, root)

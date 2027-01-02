@@ -52,32 +52,9 @@ specification asks for. The tables do not make it.
 
 ## Cost classes
 
-Costs are in `calib.tsv`, one row a class. `fence`, `csr` and `mmio` stand in for a `fence:<x>`,
-`csr:<x>` or `mmio:<x>` that has no row.
-
-| Class | What has to be measured |
-| --- | --- |
-| `alu load store mul div branch amo lrsc fence:fence fence:sfence.vma` | one instruction that hits in every cache; `branch` mispredicted |
-| `csr:cycle csr:fcsr csr:satp csr:scause csr:sepc csr:sie csr:sscratch csr:sstatus csr:time` | one access |
-| `miss wb walk` | what a miss, a dirty victim and a page walk add. `walk` with its own loads missing |
-| `sbi` | an SBI timer call and back, with the firmware's code and data not in the cache |
-| `mtrap` | one machine-mode timer interrupt, seen from supervisor mode as a gap in a tight loop, also cold |
-| `ecall` | from the `ecall` of a program to the first instruction of the trap vector |
-| `sret` | `sret` to the first instruction after it, to user and to supervisor mode |
-| `mmio:plic-claim mmio:plic-complete mmio:plic-enable mmio:plic-priority mmio:plic-threshold` | one access to that register of the PLIC |
-| `mmio:gpio` | one write to the GPIO block, as `irq_source_clear` does it |
-| `C_hw` | the largest span from the store to the pin to the pending bit of the PLIC |
-
-The specification's list for task K lacks `mtrap`, `ecall`, `sret`, `C_hw`, `mmio:plic-enable`,
-`mmio:plic-priority`, `mmio:plic-threshold` and the GPIO *write*.
-
-- `mtrap` and `sbi` do not overlap: `sbi` is the call that sets the timer, `mtrap` the later
-  interrupt of that timer. A sample of `sbi` must not contain such an interrupt.
-- `gpio-loopback --poll` prints the minimum, the mean and the maximum only. `calibrate.py` needs
-  the records (`CALIB class=C_hw kind=total includes=- base=- sample=single per=1`), with the
-  cost of the polling loop inside them.
-- The time from a pending interrupt to the first instruction of the vector has no class. `C_hw`
-  ends at the pending bit, and for a tick nothing covers it. This is an open point of the model.
+Costs are in `calib.tsv`, one row a class. [calibration.md](calibration.md) lists the classes, what
+a sample of each has to be, which of them the specification asks for and what none of them covers.
+[feasibility.md](feasibility.md) says up to which costs the bounds exist at all.
 
 ## Files
 

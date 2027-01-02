@@ -11,7 +11,7 @@ code enforces or an assumption says; the longest path, not the likely one, is ch
 
 | Loop | n | Bound | What limits it | ID |
 | --- | --- | --- | --- | --- |
-| `arch/riscv/include/ticket-lock.h:15` | 236 | `0` | waiting for the ticket: nobody else holds the lock | A-ONE-HART |
+| `arch/riscv/include/ticket-lock.h:15` | 284 | `0` | waiting for the ticket: nobody else holds the lock | A-ONE-HART |
 | `kernel/core/globals.c:129` | 1 | `63` | floor(log2) of a 64-bit number by shifting | E-CONST |
 | `kernel/core/idle.c:115` | 1 | `NUM_PRI` | one turn a priority | E-CONST |
 | `kernel/core/idle.c:118` | 1 | `threads` | the ready threads of one priority | A-THREADS |
@@ -29,7 +29,7 @@ code enforces or an assumption says; the longest path, not the likely one, is ch
 | `kernel/include/thread-prio.h:323` | 10 | `0` | a compare-and-swap of the pending loan | A-LRSC |
 | `kernel/thread/lifecycle.c:604` | 2 | `0` | a compare-and-swap of the pin count | A-LRSC |
 | `kernel/thread/prio-defer.c:110` | 1 | `min(threads, 2)` | the servers on the list | A-SETTLE |
-| `kernel/sync/wait.c:155` | 2 | `threads` | the turnstiles of one chain | A-THREADS |
+| `kernel/sync/wait.c:155` | 4 | `threads` | the turnstiles of one chain | A-THREADS |
 | `kernel/sync/wait.c:795` | 1 | `threads` | the waiters of one chain | A-THREADS |
 | `kernel/sync/wait.c:799` | 1 | `threads` | the waiters bound to one turnstile | A-THREADS |
 | `kernel/sync/wait.c:964` | 2 | `threads` | the waiters of one chain | A-THREADS |
@@ -62,7 +62,7 @@ code enforces or an assumption says; the longest path, not the likely one, is ch
 | `kernel/sync/wait.c:440` | 1 | `thread_slots // CHANNEL_SCAN_BATCH + 1` | one batch of slots a hold | A-THREADSLOTS |
 | `kernel/sync/wait.c:445` | 1 | `CHANNEL_SCAN_BATCH` | the slots of one batch | E-CONST |
 | `kernel/sync/wait.c:468` | 1 | `threads` | the threads of the process that last received on the channel | A-THREADS |
-| `kernel/sync/wait.c:296` | 2 | `0` | no other hart takes the thread in between | A-ONE-HART |
+| `kernel/sync/wait.c:296` | 1 | `0` | no other hart takes the thread in between | A-ONE-HART |
 | `kernel/core/misc.c:199` | 1 | `min(2 * NUM_PRI, threads + send_queue)` | pril_find_insertion: one turn an occupied level, and a level has an entry | A-PRIL |
 | `kernel/ipc/notification.c:71` | 1 | `send_queue` | the notifications of one priority on the channel | A-SENDQUEUE |
 | `kernel/ipc/notification.c:162` | 1 | `send_queue` | the send queue of the channel | A-SENDQUEUE |
@@ -73,7 +73,7 @@ code enforces or an assumption says; the longest path, not the likely one, is ch
 | `kernel/include/thread-prio.h:303` | 2 | `0` | a compare-and-swap of the pending loan | A-LRSC |
 | `kernel/include/thread-prio.h:347` | 2 | `0` | a compare-and-swap of the pending loan | A-LRSC |
 | `kernel/sched/dispatch.c:528` | 2 | `0` | a compare-and-swap of a sporadic budget | A-LRSC |
-| `kernel/sched/dispatch.c:3290` | 2 | `0` | no other hart moves the thread in between | A-ONE-HART |
+| `kernel/sched/dispatch.c:3290` | 1 | `0` | no other hart moves the thread in between | A-ONE-HART |
 | `kernel/sched/dispatch.c:3189` | 1 | `0` | a compare-and-swap of the processor time limit | A-LRSC |
 | `kernel/irq/core.c:24` | 1 | `2` | one cascade a controller; the code stops after `intrinfo_num` of them | E-INTRINFO |
 | `kernel/irq/core.c:28` | 1 | `2` | the two controllers | E-INTRINFO |
@@ -86,7 +86,7 @@ code enforces or an assumption says; the longest path, not the likely one, is ch
 | `arch/riscv/exit.c:157` | 1 | `2 * timers_armed + 12` | each pass but the last uses up something that cannot come back before the thread resumes (`params-proposed.md`) | A-EXIT-PASSES |
 | `arch/riscv/exit.c:264` | 1 | `0` | a compare-and-swap of the drain flag | A-LRSC |
 | `kernel/thread/special-return.c:42` | 1 | `1` | one turn a flag | A-SPECRET |
-| `kernel/thread/prio-defer.c:73` | 2 | `min(threads, 2)` | the servers taken off the list, one a turn | A-SETTLE |
+| `kernel/thread/prio-defer.c:73` | 1 | `min(threads, 2)` | the servers taken off the list, one a turn | A-SETTLE |
 | `kernel/include/objects.h:985` | 3 | `0` | a compare-and-swap of the wake token | A-LRSC |
 | `kernel/time/timer-core.c:573` | 1 | `timer_queues` | the timer queues | A-CLOCKPERIOD |
 | `kernel/time/timer-core.c:600` | 1 | `timer_slots` | the slots of one queue; the visits end at the current slot | A-CLOCKPERIOD |
@@ -120,17 +120,20 @@ code enforces or an assumption says; the longest path, not the likely one, is ch
 | `kernel/sync/wait.c:1073` | 1 | `threads` | the waiters of one chain | A-THREADS |
 | `kernel/ipc/fastmsg.c:3180` | 1 | `0` | the second look under the same lock finds no sender that the first did not | A-ONE-HART |
 | `kernel/time/timer-core.c:828` | 1 | `0` | the clock changes only in the timer interrupt, which is off | A-ONE-HART |
-| `kernel/sync/wait.c:1483` | 2 | `robust_held` | the robust mutexes that the thread holds | A-ROBUST |
+| `kernel/sync/wait.c:1483` | 3 | `robust_held` | the robust mutexes that the thread holds | A-ROBUST |
 | `kernel/sched/dispatch.c:717` | 1 | `sporadic_threads` | one replenishment a sporadic thread | A-NO-SPORADIC |
 | `kernel/sched/dispatch.c:811` | 1 | `sporadic_threads` | one replenishment a sporadic thread | A-NO-SPORADIC |
-| `kernel/thread/lifecycle.c:746` | 2 | `threads` | the threads that run in the address space of the process | A-THREADS |
-| `kernel/sched/dispatch.c:791` | 1 | `sporadic_threads` | each pass that repeats has unlinked one replenishment, one a sporadic thread | A-NO-SPORADIC |
 | `kernel/sync/rcu.c:31` | 2 | `0` | a compare-and-swap of the deferred list | A-LRSC |
 | `kernel/ipc/fastmsg.c:2913` | 1 | `0` | the sender finished its send before this hart got here | A-ONE-HART |
 | `kernel/sched/dispatch.c:1492` | 1 | `0` | a timeout names the wait it ends and kills nobody, so the state is read once | A-TIMED-WAIT |
 | `kernel/sched/dispatch.c:1950` | 1 | `0` | only message, reply, receive and join waits set the flag, no condition wait does | A-TIMED-WAIT |
 | `kernel/sync/wait.c:1043` | 1 | `threads` | the waiters of one sync chain | A-THREADS |
+| `kernel/startup/lib/mem.c:37` on irqoff | 1 | `max(256, POOL_BYTES_MAX) // 8` | `memset`: the largest length of a call, 8 bytes a turn | E-SIZE |
+| `kernel/startup/lib/mem.c:73` on irqoff | 1 | `80 // 1` | `memmove`: the largest length of a call, 1 bytes a turn | E-SIZE |
+| `kernel/startup/lib/mem.c:76` on irqoff | 1 | `80 // 1` | `memmove`: the largest length of a call, 1 bytes a turn | E-SIZE |
 | `kernel/sync/wait.c:468` on ist, chan, M4 | 1 | `1` | the one thread that receives on the channel of the fixture | A-FIXTURE-CHANNEL |
+| `kernel/xfer/copy.c:169` on quiet, tick, ist, chan | 1 | `56 // 8` | the words of the longest copy on these paths | E-COPY |
+| `kernel/xfer/copy.c:177` on quiet, tick, ist, chan | 1 | `56` | the bytes of the longest copy on these paths | E-COPY |
 | `arch/riscv/exit.c:157` on tick | 1 | `14` | one timer is due | A-EXIT-PASSES,A-TICK-SHARE |
 | `arch/riscv/exit.c:157` on quiet | 1 | `12` | no timer is due | A-EXIT-PASSES,A-QUIET |
 | `kernel/time/timer-core.c:655` on tick | 1 | `1` | one timer is due | A-TICK-SHARE |
@@ -179,16 +182,24 @@ How often each instruction of these lines runs in one call of the function, over
 | `kernel/irq/core.c:754` | `riscv_timer_unmask`, `riscv_plic_unmask` | the callbacks `init_intrinfo` enters | E-INTRINFO |
 | `arch/riscv/trap-handler.c:727` | `clock_handler` | the handlers of interrupt level 0 | A-CLOCK-HANDLER |
 | `arch/riscv/exit.c:291`, `arch/riscv/exit.c:368` | `resched_default` | `resched` has one value | E-DISPATCH |
-| `kernel/ipc/fastmsg.c:830`, `kernel/ipc/fastmsg.c:739`, `kernel/ipc/fastmsg.c:2288`, `kernel/ipc/fastmsg.c:3491`, `kernel/sync/wait.c:2605`, `kernel/ipc/notification.c:348`, `kernel/ipc/event.c:59`, `kernel/sched/dispatch.c:2093`, `kernel/irq/core.c:498` | `ready_default` | `ready` has one value | E-DISPATCH |
+| `kernel/ipc/fastmsg.c:830`, `kernel/ipc/fastmsg.c:739`, `kernel/ipc/fastmsg.c:2288`, `kernel/ipc/fastmsg.c:3491`, `kernel/ipc/fastmsg.c:3516`, `kernel/sync/wait.c:2605`, `kernel/ipc/notification.c:348`, `kernel/ipc/event.c:59`, `kernel/sched/dispatch.c:2093`, `kernel/irq/core.c:498` | `ready_default` | `ready` has one value | E-DISPATCH |
 | `kernel/ipc/fastmsg.c:2291` | `block_and_ready_default` | `block_and_ready` has one value | E-DISPATCH |
 | `kernel/sched/dispatch.c:3320` | `yield_default` | `yield` has one value | E-DISPATCH |
 | `kernel/ipc/fastmsg.c:2560`, `kernel/sync/wait.c:342` | `adjust_priority_default` | `adjust_priority` has one value | E-DISPATCH |
 | `kernel/sched/dispatch.c:2366`, `kernel/sched/dispatch.c:2242`, `kernel/sched/dispatch.c:3218`, `kernel/sched/dispatch.c:2945` | `select_thread_default` | `select_thread` has one value | E-DISPATCH |
 | `kernel/sched/dispatch.c:3484`, `kernel/sched/dispatch.c:3372`, `kernel/sched/dispatch.c:2401`, `kernel/sched/dispatch.c:2316`, `kernel/sched/dispatch.c:3241`, `kernel/sched/dispatch.c:3104`, `kernel/sched/dispatch.c:2959`, `kernel/sched/dispatch.c:2924` | `mark_running_default` | `mark_running` has one value | E-DISPATCH |
-| `arch/riscv/exit.c:318`, `kernel/ipc/fastmsg.c:904`, `kernel/ipc/fastmsg.c:944`, `kernel/ipc/fastmsg.c:2152` | `as_switch` | `vm_ops->as` has one value | E-VMOPS |
+| `kernel/sync/wait.c:1536`, `kernel/sync/wait.c:1708`, `kernel/sync/wait.c:2463`, `kernel/thread/lifecycle.c:1789`, `kernel/thread/lifecycle.c:2188`, `kernel/irq/core.c:564` | `ready_default` | `ready` has one value, every other call | E-DISPATCH |
+| only in open windows | `block_and_ready_default` | `block_and_ready` has one value, every other call | E-DISPATCH |
+| `kernel/sched/dispatch.c:1172` | `yield_default` | `yield` has one value, every other call | E-DISPATCH |
+| `arch/riscv/exit.c:318`, `kernel/ipc/fastmsg.c:904`, `kernel/ipc/fastmsg.c:944`, `kernel/ipc/fastmsg.c:2152`, `kernel/ipc/fastmsg.c:2176`, `kernel/xfer/core.c:574`, `kernel/xfer/core.c:581` | `as_switch` | `vm_ops->as` has one value | E-VMOPS |
+| `arch/riscv/cpu-misc.c:552`, `kernel/ipc/fastmsg.c:318`, `kernel/sync/wait.c:1600`, `kernel/object/alloc.c:329`, `kernel/xfer/core.c:532`, `kernel/xfer/core.c:454`, `kernel/ext/process.c:1138` | the value of each field in `init_vm_ops` | each field of `vm_ops` has one value, every other call | E-VMOPS |
+| only in open windows | the value of each field in `init_vm_ops` | the one field of `proc_hooks` | E-VMOPS |
 | `kernel/sched/dispatch.c:1503` | the arms of STATE_RUNNING, STATE_READY, STATE_MUTEX, STATE_CONDVAR | what a thread whose condition wait timed out can be in: still on the chain of the condition variable, or awake | A-TIMED-WAIT |
 | `arch/riscv/trap-handler.c:1034` | `ksys_interrupt_unmask`, `ksys_sync_sem_post`, `ksys_interrupt_wait`, `ksys_msg_sendv`, `ksys_msg_replyv`, `ksys_msg_receivev` | `ksys_call_table`: the kernel calls of the measured stages | A-FIXTURE-CALLS |
 | `kernel/thread/special-return.c:44` | the jump table | the flags of `specialret`, less the arms that only run what never runs on the measured paths | A-NO-CONSOLE,A-NO-TEARDOWN,A-SPECRET,E-SWITCH |
+| `kernel/sync/rcu.c:52` | `vector_array_free`, `vthread_free`, `connect_reclaim_free` | the functions that are given to `rcu_sched_defer` | E-RCU-FREE |
+| `kernel/object/alloc.c:201` | `_heap_alloc`, `_dummy_alloc` | the allocators that are given to `_sreallocfunc` | E-HEAP-GROW |
+| `kernel/printk/kprintf.c:167`, `kernel/sync/rcu.c:82`, `kernel/ipc/message-core.c:585` | the jump table | every other switch whose table can be read | E-SWITCH |
 
 ## Device accesses
 
@@ -220,17 +231,17 @@ What is said never to run, and how many branches of `excluded.tsv` follow from i
 
 | ID | Branches | Never runs (on these paths) |
 | --- | --- | --- |
-| A-NO-TRACE | 28 | `add_trace_event` (all) |
-| A-NO-GROW | 44 | `object_grow`, `_sreallocfunc` (all) |
-| A-NO-TEARDOWN | 91 | `thread_destroy`, `thread_reap_finish`, `connect_soul_free`, `connect_client_drop`, `sync_thread_cleanup`, `rcu_sched_synchronize`, `thread_stop_park`, `thread_block_recheck`, `thread_reap_poll`, `connect_detach`, `thread_stop_self`, `thread_specret` (all); `pthread_join@plt` (all); `pthread_exit@plt` (all) |
+| A-NO-TRACE | 27 | `add_trace_event` (all) |
+| A-NO-GROW | 46 | `object_grow`, `_sreallocfunc` (all) |
+| A-NO-TEARDOWN | 78 | `thread_destroy`, `thread_reap_finish`, `connect_soul_free`, `connect_client_drop`, `sync_thread_cleanup`, `rcu_sched_synchronize`, `thread_stop_park`, `thread_block_recheck`, `thread_reap_poll`, `connect_detach`, `thread_stop_self`, `thread_specret` (all); `pthread_join@plt` (all); `pthread_exit@plt` (all) |
 | A-NO-FAULT | 81 | `usr_fault`, `deliver_fault` except from `resched_default` (ist, chan, M4, tick, quiet); `kcall_err` except from `force_ready_body` (ist, chan, M4, tick, quiet); `__get_errno_ptr@plt` (all); `__get_errno_ptr@plt` (all); `ist_woken->sem_wait@plt/1` (all) |
 | A-NO-CPULIMIT | 1 | `resched_default->deliver_fault` (ist, chan, M4, tick, quiet) |
 | A-BUSY | 3 | `cpu_idle` (ist, chan, M4, tick, quiet) |
 | A-NO-IPI | 29 | `send_ipi_deferred`, `ipi_handler` (all) |
 | A-NO-SPORADIC | 15 | `sched_ss_update`, `sched_ss_adjust`, `sched_ss_queue`, `sched_ss_cleanup` (all) |
-| A-TIMED-WAIT | 36 | `force_ready`, `force_ready_claimed` (all) |
+| A-TIMED-WAIT | 34 | `force_ready`, `force_ready_claimed` (all) |
 | A-NO-TIMEOUT | 7 | `timeout_start_impl` (ist, chan, M4) |
-| A-NO-CONSOLE | 219 | `kprintf`, `kprintf_rl_print` (all) |
+| A-NO-CONSOLE | 213 | `kprintf`, `kprintf_rl_print` (all) |
 | A-LOCAL | 5 | `remote_ipc_send`, `remote_ipc_vthread`, `remote_ipc_end` (ist, chan, M4, tick, quiet) |
 | A-PLAIN-MSG | 21 | `fastmsg_native_cap_finish_long.constprop.0`, `rtmux_cap_transfer_to_ctx`, `xfermsg_run`, `xfer_iov_sum`, `short_iov_copy` (M4, ist); `main->msg_reply@plt:186/2` (all) |
 | A-RECEIVER-WAITS | 4 | `match_deliver_buffered`, `msg_channel_match_locked.part.0` (M4, ist) |
@@ -254,13 +265,13 @@ What is said never to run, and how many branches of `excluded.tsv` follow from i
 | --- | --- | --- | --- |
 | A-MTRAP | - | Machine mode interrupts the hart only for the timer of `sbi_set_timer`, once for each call at most. | OpenSBI v1.9, `lib/sbi/sbi_timer.c`: the trap handler takes the event off the list and `__sbi_timer_update_device` then clears `MIE.MTIP`; only `sbi_timer_smode_event_start` puts it back, and nothing else starts an event. No counter overflow interrupt is set up, and there is no other hart to send an IPI. Read, not tested on the board. |
 | A-OUTERMOST | - | A hold is entered with interrupts on and ends at the first instruction that turns them on again. A hold inside another one is charged to the outer one. | How `irqoff_open` and `irqoff_close` measure it (`kernel/include/lock.h:125-170`). |
-| A-ONE-HART | 260 | One hart runs the kernel, and whoever holds a spinlock or writes a seqlock does not lose the hart before it is done. So no one else can hold or change what is waited for, and the wait takes no turn. | `CONFIG_PROCESSORS_MAX=1`; kspinlocks turn interrupts off. That every ticket, capability and seqlock holder runs to the end undisturbed was read, not proven. |
+| A-ONE-HART | 306 | One hart runs the kernel, and whoever holds a spinlock or writes a seqlock does not lose the hart before it is done. So no one else can hold or change what is waited for, and the wait takes no turn. | `CONFIG_PROCESSORS_MAX=1`; kspinlocks turn interrupts off. That every ticket, capability and seqlock holder runs to the end undisturbed was read, not proven. |
 | A-HARTS | 1 | The system page counts `num_processors` harts, as many as the kernel is built for. | `init_smp` takes the number from the board (`kernel/startup/smp.c:16-19`); only the configuration says 1. |
 | A-LRSC | 59 | With interrupts off on one hart an `sc` after its `lr` succeeds and a compare-and-swap sees no other writer, so neither is repeated. | The ISA promises success in the end, not at the first try. The C906 has to confirm this. |
 | A-THREADS | 16 | No list of threads (one ready level, the waiters of a sync chain, its turnstiles, the deferred priorities, the receivers of a channel) is longer than `threads`. | A thread is on such a list at most once, and a turnstile needs a thread that waits. The kernel enforces no limit on threads. |
 | A-TIMERS | 5 | No slot of a timer queue holds more than `timers_armed` timers. | All armed timers may share a slot. The kernel enforces no limit on timers. |
 | A-CLOCKPERIOD | 9 | There are two timer queues of four slots each. | `timer_init` makes them; only a change of the clock period adds one, and no fixture changes it. |
-| A-NO-SPORADIC | 19 | No thread is SCHED_SPORADIC, so the replenishment list is empty. | Both fixtures ask for SCHED_FIFO (`rt-record.h:92`, `ipc-roundtrip.c:126`) and roottask for SCHED_RR; the loader sets another policy only when a spawn asks for it. |
+| A-NO-SPORADIC | 18 | No thread is SCHED_SPORADIC, so the replenishment list is empty. | Both fixtures ask for SCHED_FIFO (`rt-record.h:92`, `ipc-roundtrip.c:126`) and roottask for SCHED_RR; the loader sets another policy only when a spawn asks for it. |
 | A-BLOCKS | 1 | Physical memory has `pa_blocks` sysram blocks. | Fixed at boot by the device tree; the number for the board has not been read. |
 | E-CONST | 19 | The loop statement itself stops at a compile-time constant or at the width of a register. | The cited source line. |
 | E-VECTOR | 2 | A vector has at most `VECTOR_MAX` entries. | `vector_grow` refuses a larger index (`kernel/object/vector.c`). |
@@ -269,25 +280,26 @@ What is said never to run, and how many branches of `excluded.tsv` follow from i
 | E-GATE | 3 | A gate record holds at most `GLOBAL_CHANNEL_GATE_HOLDERS` processes. | `gate_holder_add_locked` sets `gate_overflow` instead of adding one more. |
 | E-ATTACH | 1 | An interrupt level has at most `INTR_LEVEL_ATTACH_MAX` attachments. | `interrupt_level_admit` refuses the next one. |
 | E-CEILING | 2 | A thread records at most `HELD_CEILING_MAX` held ceilings. | The array has that size, and the push saturates. |
-| E-INTRINFO | 5 | The mask and unmask callbacks are those of the two controllers that `init_intrinfo` enters, the timer and the PLIC. | `kernel/startup/init-intrinfo.c:108-121`; nothing else writes the fields. |
-| E-SWITCH | 1 | A switch jumps to an entry of its own jump table. | GCC checks the range before the jump; the entries are read from the ELF. |
-| A-NO-TRACE | 28 | Event tracing is not armed, so no trace record is written. | `trace` is a tool that is started by hand; neither the fixtures nor the image's start-up script do it. |
-| A-NO-GROW | 44 | No object pool and no kernel heap block has to grow. | The notification of an interrupt comes from a reserve made at the attach (`kernel/irq/core.c:206`), which the free keeps (`kernel/object/core.c:271-272`), so this one is enforced. Other pools do shrink: after 100 allocations what exceeds the recent peak goes back to the heap (`:141-146`, `:284`). The load is the same in every sample, so the peak is, too, and the warm-up samples have grown the pools to it. Not enforced. |
-| A-NO-TEARDOWN | 92 | No thread, process, channel or connection begins or ends, and no thread is stopped, killed or cancelled. | The fixtures create everything before the first sample and end after the last. The shell waits for the fixture (`userland/init:890`), and `virtio-mmio --register-boot` has ended before it starts (`:881`). A pool thread of roottask ends or is made only around a request (`lib/libc/dispatch/_thread-pool-thread.c:49-51`, `:116-124`), and there is none. Not shown: that roottask has finished the cleanup of the earlier processes when the first sample starts. Not enforced. |
+| E-INTRINFO | 6 | The mask and unmask callbacks are those of the two controllers that `init_intrinfo` enters, the timer and the PLIC. | `kernel/startup/init-intrinfo.c:108-121`; nothing else writes the fields. |
+| E-SIZE | 3 | `memset` and `memmove` handle the bytes that their third argument says. | For a window with interrupts off it is a constant at every call that the window can make, read from the code; the largest counts. The clearing of a freed object is the one exception: its length is that of an object pool (POOL_BYTES_MAX). A window with any other call stays open. |
+| E-SWITCH | 4 | A switch jumps to an entry of its own jump table. | GCC checks the range before the jump; the entries are read from the ELF. |
+| A-NO-TRACE | 27 | Event tracing is not armed, so no trace record is written. | `trace` is a tool that is started by hand; neither the fixtures nor the image's start-up script do it. |
+| A-NO-GROW | 46 | No object pool and no kernel heap block has to grow. | The notification of an interrupt comes from a reserve made at the attach (`kernel/irq/core.c:206`), which the free keeps (`kernel/object/core.c:271-272`), so this one is enforced. Other pools do shrink: after 100 allocations what exceeds the recent peak goes back to the heap (`:141-146`, `:284`). The load is the same in every sample, so the peak is, too, and the warm-up samples have grown the pools to it. Not enforced. |
+| A-NO-TEARDOWN | 79 | No thread, process, channel or connection begins or ends, and no thread is stopped, killed or cancelled. | The fixtures create everything before the first sample and end after the last. The shell waits for the fixture (`userland/init:890`), and `virtio-mmio --register-boot` has ended before it starts (`:881`). A pool thread of roottask ends or is made only around a request (`lib/libc/dispatch/_thread-pool-thread.c:49-51`, `:116-124`), and there is none. Not shown: that roottask has finished the cleanup of the earlier processes when the first sample starts. Not enforced. |
 | A-NO-FAULT | 81 | No page fault, illegal instruction or first use of the floating point unit happens, and no kernel call fails but a condition wait that times out (A-TIMED-WAIT). | The fixtures stop at the first failed call. Their buffers are written before the first sample. |
 | A-FIXTURE-CALLS | 3 | Between the two ends of a measured stage the measured threads make no kernel call but the ones its steps name. | The source of the fixtures; the generator checks that the function behind each step is in the set. |
 | A-PRIVATE-SEM | 1 | The semaphore that the handler thread posts has no name, so posting it does not go through a server. | `sem_init` (`chan-load.c:232`). |
 | A-BUSY | 3 | The hart always has a thread to run. | M2: the driver thread spins until the edge is handled (`chan-load.c:266-335`). M4: of client and server one is always ready. |
 | A-NO-IPI | 29 | No inter-processor interrupt is sent or taken. | `CONFIG_PROCESSORS_MAX=1` and `num_processors` is 1 (A-HARTS). |
 | A-NO-TIMEOUT | 7 | The measured kernel calls arm no timeout. | The fixtures pass no timeout and never call `timer_timeout` in the measured part. |
-| A-TIMED-WAIT | 39 | A wait that is cut short is a sleep that ends or a condition wait whose timeout fires. No message, reply, receive or join wait has a timeout, and no signal or unblock event ends a wait. | In the measured part only three waits of roottask are timed: the heartbeat sleeps (`servers/roottask/sys/main.c:77-85`), a blocked console reader sleeps (`path/devtext.c:339`) and the console watcher waits on a condition variable (`path/devtext.c:231`). Roottask has code that does put a timeout on a send and a reply: `sync()` (`sys/sync.c:34-40`) and a bounded file read (`sys/proc-read.c:21-27`). It runs for a request of a client, and no fixture makes one between its first and last sample. `logger` and `virtio-mmio` time no wait. Not enforced. |
-| A-NO-CONSOLE | 220 | The kernel prints nothing. | The periodic reports need the options `-v` or a stall; an assertion that fails ends the run. |
+| A-TIMED-WAIT | 37 | A wait that is cut short is a sleep that ends or a condition wait whose timeout fires. No message, reply, receive or join wait has a timeout, and no signal or unblock event ends a wait. | In the measured part only three waits of roottask are timed: the heartbeat sleeps (`servers/roottask/sys/main.c:77-85`), a blocked console reader sleeps (`path/devtext.c:339`) and the console watcher waits on a condition variable (`path/devtext.c:231`). Roottask has code that does put a timeout on a send and a reply: `sync()` (`sys/sync.c:34-40`) and a bounded file read (`sys/proc-read.c:21-27`). It runs for a request of a client, and no fixture makes one between its first and last sample. `logger` and `virtio-mmio` time no wait. Not enforced. |
+| A-NO-CONSOLE | 214 | The kernel prints nothing. | The periodic reports need the options `-v` or a stall; an assertion that fails ends the run. |
 | A-LOCAL | 5 | Client and server are threads of this node, so no message goes through the remote IPC service. | `connect_attach` is called with node 0 in both fixtures. |
 | A-PLAIN-MSG | 22 | A message of a measured thread is one buffer of at most 256 bytes, carries no capability and has no native header. | 32 bytes of 0xA5 behind OP_ECHO (`ipc-roundtrip.c:1962-1977`): below `_SHORT_MSG_LEN`, and too short for the native header of 168 bytes. `msg_send` and `msg_reply` pass a length, not a vector. |
 | A-NO-CHAIN | 5 | No thread that is lent a priority waits itself for a mutex or a reply, so a priority is passed on over one step. | The server of M4 and the receiver of M2 wait in a receive, in which they are lent nothing. In the measured part only the console watcher takes a mutex of roottask, `text_mutex`, and nobody waits for it: the pool waits in its receive, the heartbeat makes one kernel call. Nothing takes a second mutex or sends under `text_mutex` (`servers/roottask/path/devtext.c:28-32`, `:164-198`, `:220-250`). `logger` and `virtio-mmio` have one thread and no such mutex. It is not true of roottask when clients send to it: a pool thread can then wait for a mutex while it is lent a priority. Not enforced. |
 | A-EXIT-PASSES | 34 | `kernel_exit` starts over at most 2 * `timers_armed` + 12 times before it resumes a thread, and its calls run as often as the table of counts says. | `params-proposed.md`, section `exit_passes`: each restart uses up something that cannot come back before a thread runs. It needs A-BUSY, A-NO-TEARDOWN, A-CLOCKPERIOD, A-NO-SPORADIC, A-SETTLE, A-SPECRET, A-NO-CPULIMIT, A-TIMER-WAITS and A-ONE-SHOT, and one measured interrupt. The code has no counter (`arch/riscv/exit.c:157`). |
 | A-PRIL | 3 | No priority list holds more than `threads` + `send_queue` entries. | An entry is a blocked thread, a queued notification or the loan of a turnstile, of which a blocked thread has one; each is in one list of a kind. A level has at least one entry (`kernel/core/misc.c:216-300`) and there are `2 * NUM_PRI` of them, which the code enforces. |
-| A-SETTLE | 10 | At most two servers are put on the list of deferred settles between two returns to a thread. | The list is empty when a thread resumes (`arch/riscv/exit.c:342`, interrupts off). One kernel call can add its caller and the server that a client had before (`kernel/ipc/fastmsg.c:2802`, `:3020`, `:3146`, `kernel/ipc/message.c:110`), and a thread is listed once (`kernel/thread/prio-defer.c:59`). The message copier (`fastmsg.c:1534`) does not exist on one hart (`fastmsg.c:583`). `dispatch.c:1709` needs a reply wait that is cut short (A-TIMED-WAIT), `dispatch.c:673` a sporadic thread (A-NO-SPORADIC), so neither a timer nor an interrupt adds one. |
+| A-SETTLE | 9 | At most two servers are put on the list of deferred settles between two returns to a thread. | The list is empty when a thread resumes (`arch/riscv/exit.c:342`, interrupts off). One kernel call can add its caller and the server that a client had before (`kernel/ipc/fastmsg.c:2802`, `:3020`, `:3146`, `kernel/ipc/message.c:110`), and a thread is listed once (`kernel/thread/prio-defer.c:59`). The message copier (`fastmsg.c:1534`) does not exist on one hart (`fastmsg.c:583`). `dispatch.c:1709` needs a reply wait that is cut short (A-TIMED-WAIT), `dispatch.c:673` a sporadic thread (A-NO-SPORADIC), so neither a timer nor an interrupt adds one. |
 | A-ONE-ATTACH | 3 | One handler or thread is attached to each interrupt level that is claimed. | `chan-load` attaches once (`chan-load.c:72` or `:139`). `servers/roottask`, `servers/logger` and `servers/virtio-mmio` attach to nothing. The kernel allows `INTR_LEVEL_ATTACH_MAX`. |
 | A-FIXTURE-CHANNEL | 1 | On the measured paths a priority is lent only to the channel of the fixture, on which one thread receives. | `chan_receiver` or, in L2, main (`chan-load.c:105`, `:237`); the server of `ipc-roundtrip` (`:165`). No timer queues a notification (A-TIMER-WAITS), so no other channel gets one. Not claimed for `irqoff` and `tick`. |
 | A-TIMER-WAITS | 2 | Every timer that fires ends a wait of its thread; none queues a notification or a signal. | Two timers of roottask queue notifications, and no other server makes a timer. The one of `proc/exit.c:240` is started only when an exit has failed 10000 times (`:77`, `:299-301`). The one of `mem/vm-fd.c:1542` is started for a file with the sticky bit, which stays 300 s (`:401-403`, `:1023-1024`), and for a pass that could not send, reserve or free (`vm-fd-cleaner.c:64`, `:146-149`); no file of the image has the bit. That none of these failures occurs is not enforced. |
@@ -296,8 +308,10 @@ What is said never to run, and how many branches of `excluded.tsv` follow from i
 | A-TICK-SHARE | 14 | The path `tick` is a tick in which one timer is due. | Not a claim about the system: the source `irq.timer` counts timers and not ticks. The charge for an expiry and the exit after it is a part that does not depend on the timers due and the same part for each of them, so what k timers due together are charged is at most what k ticks with one each are. |
 | A-QUIET | 16 | The path `quiet` is a tick that finds no timer due. | Not a claim about the system: a due timer is charged by the source `irq.timer`, whose cost is a whole tick of path `tick` with its exit, and every other tick by `irq.tick`. `params-proposed.md` says why the two cover all ticks. |
 | A-PLT | - | A call of libc to its own exported function reaches the definition in libc. | No fixture defines one of these names. The dynamic linker has bound the entry before the first sample, as the warm-up makes the same calls. |
-| E-DISPATCH | 30 | The scheduler calls go to the default dispatcher. | `init_scheduler_default` is the only code that writes these pointers (`kernel/sched/dispatch.c:3776-3781`). |
-| E-VMOPS | 6 | The address space callbacks are those of `init_vm_ops`. | `kernel/init/objects.c:279-289`; nothing else writes the fields. |
+| E-DISPATCH | 39 | The scheduler calls go to the default dispatcher. | `init_scheduler_default` is the only code that writes these pointers (`kernel/sched/dispatch.c:3776-3781`). |
+| E-RCU-FREE | 2 | A callback of `rcu_sched_defer` is `vector_array_free`, `vthread_free` or `connect_reclaim_free`. | `kernel/object/vector.c:170`, `kernel/object/core.c:45`, `kernel/ipc/connect.c:168` are all calls of it; `kernel/sync/rcu.c:30` is the only write of the field. |
+| E-HEAP-GROW | 1 | The allocator that `_sreallocfunc` is given is `_heap_alloc` or `_dummy_alloc`. | All its calls: `kernel/object/alloc.c:343-448` and `kernel/mm/core.c:78`. |
+| E-VMOPS | 17 | The address space callbacks are those of `init_vm_ops`. | `kernel/init/objects.c:279-289`; nothing else writes the fields. |
 | A-CLOCK-HANDLER | 3 | `clock_handler` is the only handler on the timer's interrupt level. | `kernel/time/clock-core.c` attaches it at boot; the inject module, which could add one, is not built. |
 | A-RECEIVER-WAITS | 4 | The server of M4 waits in its receive when the client sends, and finds no message queued when it receives. | One hart, server priority 61 above client priority 60, one request outstanding (`ipc-roundtrip.c:1947-1992`). No one else has a connection to the channel. |
 | A-SPECRET | 5 | A thread on a measured path has at most one thing to do at its special return, and that is to copy a notification. | The other flags are set for a thread that begins, ends, is stopped or cancelled, returns from a sleep or a condition variable, or receives a message in another address space; the measured threads do none of it. The threads of roottask that a timer wakes do, but they are below the fixture, so no exit in a window resumes one while a thread of the fixture is ready. |
@@ -307,9 +321,11 @@ What is said never to run, and how many branches of `excluded.tsv` follow from i
 | A-SENDQUEUE | 3 | No send queue holds more than `send_queue` entries. | L2 keeps 256 notifications queued (`chan-load.c`); the kernel enforces no limit. |
 | A-THREADSLOTS | 42 | The thread vector of a process has at most `thread_slots` entries. | A vector grows by steps and never shrinks (`kernel/object/vector.c`); the kernel enforces only VECTOR_MAX. |
 | A-NO-WRAP | 1 | The 64-bit counter of capability groups does not wrap. | `cap_next_group` counts up from 0 by one. |
+| E-COPY | 2 | On the paths quiet, tick, ist and chan, `xfer_memcpy` copies at most 56 bytes, the origin of a notification. | The third argument is a constant at every call that these paths can make (`special-return.c:129`, `:151`, `:168`, `notification.c:320`). `gen-tables.py` reads it from the code and fails when one is larger or not known. |
+| E-DEPTH | - | The lock nesting depth is 0 wherever interrupts are on. | Every writer of `pc_kspin_depth` turns interrupts off first and takes its own change back before they come on again: `kspinlock_lock` and `kspinlock_unlock` (`lock.h`), the trap dispatch (`trap-handler.c`), `kernel_exit` and `idle_settle_deferred` (`exit.c`), `cpu_idle` (`cpu-misc.c`), the clock step (`clock-core.c`) and the lock probe (`lock-probe.c`). |
 | E-STAGE | - | A stage ends when control first arrives at its exit, so the loop around it takes no further turn. | The ends of the stages in `paths.toml`. |
 | A-COPY | 4 | No copy by xfer_memcpy or memmove on these paths moves more than 256 bytes. | A notification is 16 bytes and its origin 56 (constants of the calls in `notification.c`, `message-core.c` and `special-return.c`), a message of M4 32, and a buffered message at most `_SHORT_MSG_LEN`. |
-| A-ROBUST | 2 | No thread holds more than `robust_held` robust or priority-inheriting mutexes. | The list `robust_held` of a thread; the kernel enforces no limit. No fixture locks such a mutex; roottask has two (`text_mutex` and `text_out_mutex`, `path/devtext.c:803-804`). |
+| A-ROBUST | 3 | No thread holds more than `robust_held` robust or priority-inheriting mutexes. | The list `robust_held` of a thread; the kernel enforces no limit. No fixture locks such a mutex; roottask has two (`text_mutex` and `text_out_mutex`, `path/devtext.c:803-804`). |
 
 ## Parameters without a value
 
@@ -337,28 +353,32 @@ What needs one of them has no bound (`-none`). All others are in `params.tsv`, a
 
 A window is covered when every way from its start to where interrupts are on again has a row. A class has a bound only when all its windows are covered **and** no window of the kernel is without a row; until then `ipath.py` prints `irqoff-part` for what is there, which bounds the listed holds and not the class.
 
-| Lock class | Windows | Covered | Open |
-| --- | --- | --- | --- |
-| CHANNEL | 59 | 24 | 35 |
-| CHAN_GATE | 3 | 3 | 0 |
-| CONNECT | 4 | 4 | 0 |
-| DEBUG | 1 | 1 | 0 |
-| INTREVENT | 13 | 4 | 9 |
-| MEMPART | 34 | 19 | 15 |
-| PA | 5 | 3 | 2 |
-| PRIO_DEFER | 4 | 4 | 0 |
-| PROCESS | 10 | 0 | 10 |
-| PROCVEC | 147 | 61 | 86 |
-| RAW | 51 | 22 | 29 |
-| SCHED | 17 | 13 | 4 |
-| SOUL | 8 | 5 | 3 |
-| SS_REPL | 5 | 3 | 2 |
-| STOP | 8 | 3 | 5 |
-| THREAD | 5 | 5 | 0 |
-| TIMER | 14 | 13 | 1 |
-| TURNSTILE | 18 | 3 | 15 |
-| TURNSTILE_OWNER | 33 | 18 | 15 |
-| **all** | 439 | 208 | 231 |
+| Lock class | Windows | Covered | Of these with excluded branches | Open |
+| --- | --- | --- | --- | --- |
+| CHANNEL | 55 | 33 | 11 | 22 |
+| CHAN_GATE | 3 | 3 | 0 | 0 |
+| CONNECT | 3 | 3 | 0 | 0 |
+| DEBUG | 1 | 1 | 0 | 0 |
+| INTREVENT | 13 | 5 | 1 | 8 |
+| MEMPART | 34 | 24 | 2 | 10 |
+| PA | 5 | 3 | 1 | 2 |
+| PRIO_DEFER | 4 | 4 | 1 | 0 |
+| PROCESS | 9 | 1 | 0 | 8 |
+| PROCVEC | 127 | 77 | 4 | 50 |
+| RAW | 50 | 26 | 7 | 24 |
+| SCHED | 16 | 12 | 11 | 4 |
+| SOUL | 8 | 6 | 3 | 2 |
+| SS_REPL | 3 | 3 | 0 | 0 |
+| STOP | 8 | 4 | 1 | 4 |
+| THREAD | 4 | 4 | 4 | 0 |
+| TIMER | 13 | 12 | 7 | 1 |
+| TURNSTILE | 16 | 3 | 3 | 13 |
+| TURNSTILE_OWNER | 33 | 24 | 4 | 9 |
+| **all** | 405 | 248 | 60 | 157 |
+
+**Covered is not the same as full coverage.** A covered window with excluded branches is covered only while their assumptions hold, and most of these describe the measured workload, not the kernel: `A-NO-CONSOLE` 51, `A-NO-TRACE` 17, `A-NO-GROW` 14, `A-NO-SPORADIC` 13, `A-NO-IPI` 8, `A-NO-TEARDOWN` 8, `A-NO-CHAIN` 5, `A-ONE-SHOT` 5, `A-TIMED-WAIT` 3, `A-TIMER-WAITS` 2, `E-NO-HOOKS` 1 windows.
+
+34 more instructions turn interrupts off where they are off already, on every way through the code. No window begins there, and the window around them covers them; `paths.tsv` has them as `inside:`. No excluded branch is used to tell this.
 
 ### Why windows are open
 
@@ -366,147 +386,136 @@ A window can have several causes, so the counts do not add up.
 
 | Cause | Windows | Classes | Where |
 | --- | --- | --- | --- |
-| it returns to its caller with interrupts off | 58 | CHANNEL, INTREVENT, PROCESS, PROCVEC, RAW, SCHED, SOUL, TIMER, TURNSTILE, TURNSTILE_OWNER |  |
-| indirect jump without targets | 52 | CHANNEL, INTREVENT, MEMPART, PROCESS, PROCVEC, RAW, STOP, TURNSTILE, TURNSTILE_OWNER | `arch/riscv/include/sv39-lookup.h:133`; `kernel/ext/exit.c:54`; `kernel/ext/process.c:449`; `kernel/ipc/fastmsg.c:318`; `kernel/ipc/message-core.c:585`; `kernel/irq/core.c:564, 679`; `kernel/object/alloc.c:201, 329`; `kernel/printk/kprintf.c:167`; `kernel/sched/dispatch.c:1172, 3634`; `kernel/sync/wait.c:1536, 1600, 1708, 2463`; `kernel/thread/lifecycle.c:1789, 2188`; `kernel/xfer/core.c:454, 532` |
-| loop without a bound in `memmove` | 48 | CHANNEL, INTREVENT, MEMPART, PROCESS, PROCVEC, RAW | `kernel/startup/lib/mem.c:74, 77` |
-| indirect jump without a target set | 47 | CHANNEL, INTREVENT, MEMPART, PROCESS, PROCVEC, RAW, STOP, TURNSTILE | `arch/riscv/cpu-misc.c:552`; `arch/riscv/include/sv39-lookup.h:133`; `kernel/ext/process.c:449`; `kernel/fault/core.c:106`; `kernel/ipc/fastmsg.c:318`; `kernel/irq/core.c:679`; `kernel/printk/kprintf.c:167`; `kernel/sched/dispatch.c:1172, 3634`; `kernel/sync/rcu.c:52, 82, 164`; `kernel/sync/wait.c:1536, 1600, 2463`; `kernel/thread/lifecycle.c:1789, 2188`; `kernel/xfer/core.c:454, 532` |
-| loop without a bound in `memset` | 42 | CHANNEL, INTREVENT, MEMPART, PROCESS, PROCVEC, RAW, SOUL | `kernel/startup/lib/mem.c:38` |
-| cycle with 2 entries | 32 | CHANNEL, INTREVENT, MEMPART, PROCESS, PROCVEC, RAW, TURNSTILE_OWNER | `arch/riscv/include/sv39-lookup.h:128, 133, 296`; `arch/riscv/include/ticket-lock.h:17, 35`; `arch/riscv/startup/init-cpu.c:22`; `kernel/ext/process.c:414`; `kernel/include/lock.h:152`; `kernel/ipc/connect.c:1076`; `kernel/ipc/fastmsg.c:284`; `kernel/irq/core.c:367`; `kernel/object/vector.c:218`; `kernel/sync/wait.c:529`; `kernel/xfer/message.c:77` |
-| where it ends depends on an excluded branch that no row meets | 31 | CHANNEL, INTREVENT, PROCVEC, RAW, SCHED, SOUL, TURNSTILE_OWNER |  |
-| the nesting depth leaves 0 to 8 | 29 | CHANNEL, INTREVENT, PROCVEC, RAW, SCHED, TIMER, TURNSTILE_OWNER | `kernel/include/lock.h:132, 157` |
-| loop without a bound in `vector_grow.part.0` | 17 | INTREVENT, PROCVEC | `arch/riscv/include/cpu-inline.h:163`; `kernel/object/vector.c:219, 269, 278, 305, 325` |
-| loop without a bound in `xfer_memcpy` | 16 | CHANNEL, PROCVEC, RAW | `kernel/xfer/copy.c:171, 178` |
-| loop without a bound in `vector_add` | 14 | INTREVENT, PROCVEC | `kernel/object/vector.c:196` |
-| loop without a bound in `cred_set` | 12 | PROCESS, PROCVEC | `kernel/security/cred.c:112, 132` |
-| loop without a bound in `memcmp` | 12 | PROCESS, PROCVEC | `kernel/startup/lib/mem.c:56` |
-| loop without a bound in `xfer_stored_locked` | 11 | CHANNEL, MEMPART, RAW, TURNSTILE, TURNSTILE_OWNER | `arch/riscv/include/sv39-lookup.h:121`; `kernel/mm/map-xfer.c:302, 321, 322` |
-| loop without a bound in `cred_dirty` | 9 | PROCESS, PROCVEC | `kernel/security/cred.c:19, 22` |
-| loop without a bound in `interrupt_unlink_locked` | 9 | INTREVENT, PROCESS, PROCVEC, RAW | `kernel/irq/core.c:347` |
-| loop without a bound in `match_deliver_buffered` | 9 | CHANNEL, RAW | `kernel/ipc/fastmsg.c:931` |
-| loop without a bound in `xfer_cpy_diov_step` | 9 | CHANNEL, RAW | `include/arch/runtime.h:85` |
-| loop without a bound in `xfer_cpy_diov` | 9 | CHANNEL, RAW | `kernel/xfer/copy.c:227` |
-| recursion kernel_exit > kernel_exit | 9 | RAW |  |
-| loop without a bound in `fastmsg_native_cap_install_buffer` | 8 | CHANNEL, RAW | `kernel/ipc/fastmsg.c:144, 173, 179, 183` |
-| loop without a bound in `interrupt_detach_owned` | 8 | INTREVENT, PROCESS, PROCVEC | `kernel/irq/owner.c:101, 102, 127, 134` |
-| loop without a bound in `interrupt_heir_locked` | 8 | INTREVENT, PROCESS, PROCVEC | `kernel/irq/core.c:404` |
-| loop without a bound in `interrupt_heir_replay` | 8 | INTREVENT, PROCESS, PROCVEC | `kernel/irq/core.c:538` |
-| loop without a bound in `msg_channel_match_locked.part.0` | 8 | CHANNEL, RAW | `arch/riscv/include/cpu-inline.h:163`; `kernel/include/lock.h:132`; `kernel/ipc/fastmsg.c:654, 660, 680` |
-| loop without a bound in `rtmux_cap_transfer_to_ctx` | 8 | CHANNEL, RAW | `kernel/cap/table.c:177, 180, 751, 794, 804` |
+| the nesting depth leaves 0 to 8 | 26 | CHANNEL, INTREVENT, PROCVEC, RAW, SCHED, TIMER, TURNSTILE_OWNER | `kernel/include/lock.h:132, 157` |
+| the length of a call of `memmove` is not known | 21 | CHANNEL, INTREVENT, MEMPART, PROCESS, PROCVEC, RAW | `kernel/ipc/fastmsg.c:866, 956, 3070`; `kernel/mm/map-xfer.c:100`; `kernel/object/alloc.c:222`; `kernel/object/vector.c:257`; `kernel/security/cred.c:125`; `kernel/trace/core.c:638` |
+| cycle with 2 entries | 17 | CHANNEL, INTREVENT, MEMPART, PROCESS, PROCVEC, RAW, TURNSTILE_OWNER | `arch/riscv/include/sv39-lookup.h:128, 133, 296`; `arch/riscv/include/ticket-lock.h:17`; `arch/riscv/startup/init-cpu.c:22`; `kernel/ext/process.c:414`; `kernel/ipc/connect.c:1076`; `kernel/ipc/fastmsg.c:284`; `kernel/irq/core.c:367`; `kernel/object/vector.c:218`; `kernel/sync/wait.c:529`; `kernel/xfer/message.c:77` |
+| loop without a bound in `msg_channel_match_locked.part.0` | 12 | CHANNEL, RAW | `kernel/ipc/fastmsg.c:660, 680` |
+| loop without a bound in `vector_add` | 11 | INTREVENT, PROCVEC | `kernel/object/vector.c:196` |
+| loop without a bound in `xfer_memcpy` | 11 | CHANNEL, PROCVEC, RAW | `kernel/xfer/copy.c:171, 178` |
+| loop without a bound in `vector_grow.part.0` | 10 | INTREVENT, PROCVEC | `arch/riscv/include/cpu-inline.h:163`; `kernel/object/vector.c:219, 269, 278, 305, 325` |
+| loop without a bound in `xfer_stored_locked` | 9 | CHANNEL, MEMPART, RAW, TURNSTILE, TURNSTILE_OWNER | `arch/riscv/include/sv39-lookup.h:121`; `kernel/mm/map-xfer.c:302, 321, 322` |
+| no way turns interrupts on again | 9 | CHANNEL, PROCVEC, SCHED, SOUL, TURNSTILE_OWNER |  |
+| recursion kernel_exit > kernel_exit | 8 | RAW |  |
 | sstatus gets a value that is not known | 8 | RAW | `arch/riscv/entry.S:67`; `arch/riscv/fpcontext.S:31, 68, 78, 115`; `arch/riscv/include/cpu-inline.h:51`; `arch/riscv/trap.S:151` |
-| loop without a bound in `drain_force` | 7 | CHANNEL, PROCVEC | `kernel/ipc/channel.c:252` |
-| loop without a bound in `kext_process_destroy` | 7 | PROCESS, PROCVEC | `arch/riscv/include/cpu-inline.h:163`; `kernel/ext/process.c:414, 418, 512, 576`; `kernel/include/lock.h:132` |
-| loop without a bound in `ksys_connect_attach` | 7 | PROCVEC | `arch/riscv/include/cpu-inline.h:163`; `kernel/include/core/globals.h:221`; `kernel/include/lock.h:132`; `kernel/ipc/connect.c:143, 164, 418, 419, 471, 472, 614` |
-| loop without a bound in `robust_pick_owner` | 7 | TURNSTILE, TURNSTILE_OWNER | `arch/riscv/include/cpu-inline.h:163`; `kernel/sync/wait.c:278, 1579` |
-| loop without a bound in `sync_thread_cleanup` | 7 | MEMPART, TURNSTILE, TURNSTILE_OWNER | `arch/riscv/include/cpu-inline.h:163`; `kernel/include/lock.h:157`; `kernel/sync/wait.c:278, 687, 1724, 1802, 1857, 1895` |
+| indirect jump without a target set | 7 | MEMPART, PROCVEC, RAW | `arch/riscv/include/sv39-lookup.h:133`; `kernel/fault/core.c:106`; `kernel/sync/rcu.c:164` |
+| loop without a bound in `fastmsg_native_cap_install_buffer` | 7 | CHANNEL, RAW | `kernel/ipc/fastmsg.c:144, 173, 179, 183` |
+| loop without a bound in `rtmux_cap_transfer_to_ctx` | 7 | CHANNEL, RAW | `kernel/cap/table.c:177, 180, 751, 794, 804` |
+| loop without a bound in `xfer_cpy_diov_step` | 7 | CHANNEL, RAW | `include/arch/runtime.h:85` |
+| loop without a bound in `xfer_cpy_diov` | 7 | CHANNEL, RAW | `kernel/xfer/copy.c:227` |
 | loop without a bound in `_mux_smp_cmpxchg_ul` | 6 | MEMPART, TURNSTILE, TURNSTILE_OWNER | `arch/riscv/cpu-misc.c:734` |
-| loop without a bound in `mutex_fail_all_locked` | 6 | MEMPART, TURNSTILE, TURNSTILE_OWNER | `kernel/sync/wait.c:1534` |
-| loop without a bound in `rtmux_cap_has_object` | 6 | PROCVEC | `kernel/cap/table.c:842` |
-| loop without a bound in `kext_reparent` | 5 | PROCVEC | `kernel/ext/process.c:1470` |
-| loop without a bound in `ksys_channel_destroy` | 5 | CHANNEL, PROCVEC | `arch/riscv/include/cpu-inline.h:163`; `include/arch/runtime.h:85`; `kernel/ipc/channel.c:644, 771` |
-| loop without a bound in `ksys_sync_condvar_wait` | 5 | TURNSTILE | `kernel/sync/wait.c:1534` |
-| loop without a bound in `prio_chain_walk` | 5 | CHANNEL, TURNSTILE_OWNER | `arch/riscv/include/cpu-inline.h:163`; `kernel/include/thread-prio.h:214`; `kernel/sync/wait.c:391, 529, 597` |
-| loop without a bound in `thread_stop_clear_locked` | 5 | PROCVEC, STOP | `kernel/sched/dispatch.c:2600` |
-| loop without a bound in `_sreallocfunc` | 4 | MEMPART, RAW | `arch/riscv/include/cpu-inline.h:163`; `kernel/object/alloc.c:112, 154` |
-| loop without a bound in `thread_destroyall` | 4 | PROCVEC | `kernel/thread/lifecycle.c:2239` |
-| cycle with 3 entries | 3 | MEMPART, TURNSTILE_OWNER | `arch/riscv/include/sv39-lookup.h:46`; `kernel/include/lock.h:152`; `kernel/sync/wait.c:1857` |
+| loop without a bound in `cred_set` | 6 | PROCESS, PROCVEC | `kernel/security/cred.c:112, 132` |
+| loop without a bound in `memcmp` | 6 | PROCESS, PROCVEC | `kernel/startup/lib/mem.c:56` |
+| it returns to its caller with interrupts off; it ends behind the call at kernel/sync/wait.c:905 in code that is shared | 5 | TURNSTILE_OWNER |  |
+| loop without a bound in `match_deliver_buffered` | 5 | CHANNEL | `kernel/ipc/fastmsg.c:931` |
+| loop without a bound in `thread_destroyall` | 5 | PROCVEC, RAW | `kernel/thread/lifecycle.c:2239` |
+| the length of a call of `memset` is not known | 5 | MEMPART, PROCVEC, RAW | `kernel/core/globals.c:186`; `kernel/object/alloc.c:228` |
+| indirect jump without targets | 4 | MEMPART, RAW | `arch/riscv/include/sv39-lookup.h:133`; `kernel/fault/core.c:106` |
+| loop without a bound in `interrupt_unlink_locked` | 4 | INTREVENT, PROCESS, RAW | `kernel/irq/core.c:347` |
+| loop without a bound in `kext_process_destroy` | 4 | PROCESS, PROCVEC | `arch/riscv/include/cpu-inline.h:163`; `kernel/ext/process.c:414, 418, 512, 576`; `kernel/include/lock.h:132` |
+| loop without a bound in `ksys_connect_attach` | 4 | PROCVEC | `arch/riscv/include/cpu-inline.h:163`; `kernel/include/core/globals.h:221`; `kernel/include/lock.h:132`; `kernel/ipc/connect.c:143, 164, 471, 472, 614` |
+| loop without a bound in `mutex_fail_all_locked` | 4 | TURNSTILE, TURNSTILE_OWNER | `kernel/sync/wait.c:1534` |
+| loop without a bound in `robust_pick_owner` | 4 | TURNSTILE | `kernel/sync/wait.c:278` |
+| loop without a bound in `rtmux_cap_has_object` | 4 | PROCVEC | `kernel/cap/table.c:842` |
+| loop without a bound in `sync_thread_cleanup` | 4 | MEMPART, TURNSTILE, TURNSTILE_OWNER | `arch/riscv/include/cpu-inline.h:163`; `kernel/include/lock.h:157`; `kernel/sync/wait.c:278, 1802, 1857` |
+| loop without a bound in `thread_stop_clear_locked` | 4 | STOP | `kernel/sched/dispatch.c:2600` |
+| it returns to its caller with interrupts off; `ksys_connect_detach` can be called through a pointer | 3 | PROCVEC |  |
+| it returns to its caller with interrupts off; `ksys_sync_mutex_lock` can be called through a pointer | 3 | TURNSTILE, TURNSTILE_OWNER |  |
+| it returns to its caller with interrupts off; it ends behind the call at kernel/thread/special-return.c:243 in code that is shared | 3 | PROCVEC |  |
+| loop without a bound in `_sreallocfunc` | 3 | MEMPART, RAW | `arch/riscv/include/cpu-inline.h:163`; `kernel/object/alloc.c:112, 154` |
 | loop without a bound in `cpu_pte_manipulate` | 3 | MEMPART | `arch/riscv/include/sv39-lookup.h:121, 122, 125, 143, 269, 281, 283` |
-| loop without a bound in `exit_ready_stopped` | 3 | PROCVEC | `kernel/ext/exit.c:43` |
+| loop without a bound in `cred_dirty` | 3 | PROCESS, PROCVEC | `kernel/security/cred.c:19, 22` |
+| loop without a bound in `detach_run.isra.0` | 3 | PROCVEC | `kernel/ipc/connect.c:878, 917, 971` |
 | loop without a bound in `interrupt_attach_commit` | 3 | INTREVENT | `arch/riscv/include/cpu-inline.h:163`; `kernel/irq/core.c:262` |
-| loop without a bound in `kext_process_destroyall` | 3 | PROCVEC | `arch/riscv/include/cpu-inline.h:163`; `kernel/ext/process.c:349` |
-| loop without a bound in `pa_alloc` | 3 | MEMPART, PA, RAW | `kernel/ext/pa.c:550, 615, 628, 639, 650, 686, 712, 895, 1125` |
-| loop without a bound in `pa_free.part.0` | 3 | MEMPART, PA, RAW | `kernel/ext/pa.c:452, 1014` |
-| loop without a bound in `pa_paddr_to_quantum` | 3 | MEMPART, PA, RAW | `kernel/ext/pa.c:430` |
-| loop without a bound in `thread_active_hart` | 3 | PROCVEC | `kernel/include/smpswitch.h:71` |
+| loop without a bound in `kext_process_destroyall` | 3 | PROCVEC | `kernel/ext/process.c:349` |
+| loop without a bound in `kext_reparent` | 3 | PROCVEC | `kernel/ext/process.c:1470` |
+| loop without a bound in `prio_chain_walk` | 3 | TURNSTILE_OWNER | `arch/riscv/include/cpu-inline.h:163`; `kernel/sync/wait.c:529` |
 | cpu_pte_manipulate+0x3bc: indirect jump without a target set | 2 | MEMPART |  |
-| exit_ready_stopped+0xac: indirect jump without a target set | 2 | PROCVEC |  |
-| ksys_sync_mutex_unlock+0x4ac: indirect jump without a target set | 2 | TURNSTILE, TURNSTILE_OWNER |  |
-| loop without a bound in `_channel_destroy` | 2 | CHANNEL | `arch/riscv/include/cpu-inline.h:163` |
-| loop without a bound in `detach_run.isra.0` | 2 | PROCVEC | `arch/riscv/include/cpu-inline.h:163`; `kernel/ipc/connect.c:971` |
-| loop without a bound in `global_chancons_release` | 2 | CHANNEL, PROCVEC | `arch/riscv/include/cpu-inline.h:163` |
-| loop without a bound in `interrupt_detach_entry` | 2 | INTREVENT, PROCVEC | `kernel/irq/owner.c:63` |
-| loop without a bound in `interrupt_unmask_for_thread` | 2 | INTREVENT, RAW | `arch/riscv/include/cpu-inline.h:163` |
-| loop without a bound in `kext_process_create` | 2 | PROCVEC | `arch/riscv/include/cpu-inline.h:163`; `kernel/ext/process.c:261` |
+| it returns to its caller with interrupts off; `kext_proc_wait_finalize` can be called through a pointer | 2 | PROCVEC |  |
+| it returns to its caller with interrupts off; `kext_process_destroy` can be called through a pointer | 2 | PROCVEC |  |
+| it returns to its caller with interrupts off; `kext_process_exec` can be called through a pointer | 2 | PROCESS, PROCVEC |  |
+| it returns to its caller with interrupts off; `kext_reparent` can be called through a pointer | 2 | PROCVEC |  |
+| it returns to its caller with interrupts off; `ksys_channel_destroy` can be called through a pointer | 2 | CHANNEL |  |
+| it returns to its caller with interrupts off; the call at arch/riscv/cpu-misc.c:489: the nesting depth leaves 0 to 8 | 2 | SCHED | `kernel/include/lock.h:132` |
+| it returns to its caller with interrupts off; the call at arch/riscv/trap-handler.c:1101: indirect jump without a target set | 2 | RAW | `arch/riscv/trap-handler.c:1108` |
+| it returns to its caller with interrupts off; the call at kernel/object/vector.c:302: the nesting depth leaves 0 to 8 | 2 | INTREVENT, PROCVEC | `kernel/include/lock.h:132` |
+| loop without a bound in `fetch_iov` | 2 | CHANNEL, RAW | `kernel/mm/map-xfer.c:87` |
+| loop without a bound in `interrupt_detach_owned` | 2 | INTREVENT, PROCESS | `kernel/irq/owner.c:101, 102, 127` |
+| loop without a bound in `interrupt_heir_locked` | 2 | INTREVENT, PROCESS | `kernel/irq/core.c:404` |
 | loop without a bound in `kprintf_emit` | 2 | RAW | `kernel/printk/kprintf.c:72, 342` |
-| loop without a bound in `ksys_channel_create` | 2 | PROCVEC | `arch/riscv/include/cpu-inline.h:163`; `kernel/ipc/channel.c:145` |
-| loop without a bound in `kvsnprintf` | 2 | RAW | `kernel/printk/kprintf.c:151, 167, 264` |
+| loop without a bound in `ksys_channel_destroy` | 2 | CHANNEL | `include/arch/runtime.h:85`; `kernel/ipc/channel.c:644` |
+| loop without a bound in `kvsnprintf` | 2 | RAW | `kernel/printk/kprintf.c:151, 167, 264, 282, 309, 314, 322` |
+| loop without a bound in `mm_map_xfer` | 2 | CHANNEL, RAW | `kernel/mm/map-xfer.c:187, 219, 236` |
 | loop without a bound in `mm_xfer_stored` | 2 | CHANNEL, RAW | `kernel/mm/map-xfer.c:361` |
 | loop without a bound in `mutex_try_acquire_locked` | 2 | TURNSTILE | `kernel/sync/wait.c:1802, 1823` |
-| loop without a bound in `sched_thread` | 2 | PROCVEC | `kernel/include/thread-prio.h:192, 193` |
-| loop without a bound in `thread_specret` | 2 | PROCVEC | `kernel/include/thread-prio.h:190, 193` |
+| loop without a bound in `strlen` | 2 | RAW | `kernel/startup/lib/mem.c:137` |
 | loop without a bound in `xfer_skip` | 2 | CHANNEL, RAW | `kernel/xfer/core.c:149` |
 | loop without a bound in `xferiov` | 2 | CHANNEL, RAW | `kernel/xfer/message.c:18, 74, 88` |
 | loop without a bound in `xfermsg_run` | 2 | CHANNEL, RAW | `kernel/xfer/core.c:448, 525` |
-| rcu_sched_synchronize_detail+0x238: unknown instruction .word | 2 | PROCVEC |  |
-| xfermsg_run+0x7ac: indirect jump without a target set | 2 | CHANNEL, PROCVEC |  |
-| _heap_alloc+0x134: indirect jump without a target set | 1 | MEMPART |  |
-| kext_debug_process+0x28c: indirect jump without a target set | 1 | PROCVEC |  |
-| kext_process_create+0x744: indirect jump without a target set | 1 | PROCVEC |  |
-| kext_process_destroy+0x368: indirect jump without a target set | 1 | PROCVEC |  |
-| kext_stack_cont+0x290: indirect jump without a target set | 1 | PROCVEC |  |
-| kext_stack_purge+0xf0: indirect jump without a target set | 1 | MEMPART |  |
-| ksys_msg_sendnotification+0x404: indirect jump without a target set | 1 | CHANNEL |  |
-| ksys_sync_condvar_wait+0x49c: indirect jump without a target set | 1 | TURNSTILE_OWNER |  |
-| ksys_thread_detach+0x31c: indirect jump without a target set | 1 | PROCVEC |  |
-| ksys_thread_detach+0x4dc: unknown instruction .word | 1 | PROCVEC |  |
-| ksys_thread_join+0x4d4: unknown instruction .word | 1 | PROCVEC |  |
+| rcu_sched_try_synchronize+0xac: unknown instruction .word | 2 | PROCVEC |  |
+| cycle with 3 entries | 1 | MEMPART | `arch/riscv/include/sv39-lookup.h:46` |
+| it returns to its caller with interrupts off; `ksys_channel_create` can be called through a pointer | 1 | PROCVEC |  |
+| it returns to its caller with interrupts off; `ksys_connect_client_info` can be called through a pointer | 1 | PROCESS |  |
+| it returns to its caller with interrupts off; `ksys_interrupt_attach_event` can be called through a pointer | 1 | INTREVENT |  |
+| it returns to its caller with interrupts off; `ksys_msg_receivev` can be called through a pointer | 1 | RAW |  |
+| it returns to its caller with interrupts off; `ksys_timer_settime` can be called through a pointer | 1 | TIMER |  |
+| it returns to its caller with interrupts off; it ends behind the call at kernel/thread/special-return.c:180 in code that is shared | 1 | PROCVEC |  |
+| it returns to its caller with interrupts off; the call at kernel/init/objects.c:40: the nesting depth leaves 0 to 8 | 1 | PROCVEC | `kernel/include/lock.h:132` |
+| it returns to its caller with interrupts off; the call at kernel/init/objects.c:61: the nesting depth leaves 0 to 8 | 1 | SOUL | `kernel/include/lock.h:132` |
+| it returns to its caller with interrupts off; the call at kernel/ipc/fastmsg.c:2422: the nesting depth leaves 0 to 8 | 1 | SCHED | `kernel/include/lock.h:132` |
+| it returns to its caller with interrupts off; the call at kernel/ipc/message.c:190: the nesting depth leaves 0 to 8 | 1 | CHANNEL | `kernel/include/lock.h:132` |
+| it returns to its caller with interrupts off; the call at kernel/irq/core.c:122: the nesting depth leaves 0 to 8 | 1 | INTREVENT | `kernel/include/lock.h:132` |
+| it returns to its caller with interrupts off; the call at kernel/irq/core.c:309: the nesting depth leaves 0 to 8 | 1 | INTREVENT | `kernel/include/lock.h:132` |
+| it returns to its caller with interrupts off; the call at kernel/irq/interrupt.c:93: the nesting depth leaves 0 to 8 | 1 | RAW | `kernel/include/lock.h:157` |
+| it returns to its caller with interrupts off; the call at kernel/sync/wait.c:655: the nesting depth leaves 0 to 8 | 1 | TURNSTILE | `kernel/include/lock.h:132` |
 | loop without a bound in `add_trace_b_add` | 1 | INTREVENT | `kernel/trace/core.c:624` |
-| loop without a bound in `add_trace_event` | 1 | RAW | `arch/riscv/include/cpu-inline.h:163` |
 | loop without a bound in `add_trace_iovs` | 1 | INTREVENT | `kernel/trace/core.c:652` |
-| loop without a bound in `cap_revoke_object_all_tables` | 1 | PROCVEC | `arch/riscv/include/cpu-inline.h:163` |
-| loop without a bound in `chancon_release` | 1 | PROCVEC | `kernel/include/core/globals.h:221`; `kernel/ipc/channel.c:327` |
 | loop without a bound in `cmdline_has` | 1 | RAW | `arch/riscv/startup/init-cpu.c:22, 26` |
-| loop without a bound in `connect_coid_disconnect` | 1 | PROCVEC | `kernel/ipc/connect-core.c:221, 222` |
-| loop without a bound in `cont_threads` | 1 | STOP | `arch/riscv/include/cpu-inline.h:163`; `kernel/sched/dispatch.c:3669` |
+| loop without a bound in `connect_soul_finish` | 1 | RAW | `kernel/ipc/connect.c:74` |
 | loop without a bound in `cost_calib` | 1 | RAW | `kernel/core/cost-calib.c:78` |
-| loop without a bound in `cpu_pte_reserve_fill` | 1 | MEMPART | `arch/riscv/cpu-pte.c:234` |
-| loop without a bound in `deliver_fault` | 1 | PROCVEC | `arch/riscv/include/cpu-inline.h:163` |
-| loop without a bound in `drain_service_vthreads` | 1 | PROCVEC | `arch/riscv/include/cpu-inline.h:163` |
+| loop without a bound in `interrupt_detach_entry` | 1 | INTREVENT | `kernel/irq/owner.c:63` |
+| loop without a bound in `interrupt_heir_replay` | 1 | INTREVENT | `kernel/irq/core.c:538` |
 | loop without a bound in `irqoff_read` | 1 | RAW | `kernel/core/globals.c:170, 201` |
 | loop without a bound in `kernel_entry` | 1 | RAW | `kernel/init/entry.c:46` |
 | loop without a bound in `kext_debug_attach` | 1 | PROCVEC | `kernel/ext/debug.c:379` |
-| loop without a bound in `kext_debug_detach` | 1 | PROCVEC | `arch/riscv/include/cpu-inline.h:163` |
 | loop without a bound in `kext_exit_thread_info` | 1 | PROCVEC | `kernel/ext/exit.c:312` |
 | loop without a bound in `kext_proc_list_children` | 1 | PROCVEC | `kernel/ext/query.c:543` |
 | loop without a bound in `kext_proc_syschan_detach` | 1 | CHANNEL | `kernel/ext/query.c:501, 505` |
+| loop without a bound in `kext_process_create` | 1 | PROCVEC | `kernel/ext/process.c:261` |
 | loop without a bound in `kext_process_startup` | 1 | PROCVEC | `kernel/ext/process.c:674` |
-| loop without a bound in `kext_soul_stats` | 1 | PROCVEC | `arch/riscv/include/cpu-inline.h:163`; `kernel/ext/query.c:201, 212` |
+| loop without a bound in `kext_soul_stats` | 1 | PROCVEC | `kernel/ext/query.c:212` |
 | loop without a bound in `kprintf_rl_admit` | 1 | RAW | `kernel/printk/kprintf.c:427, 437, 438` |
-| loop without a bound in `ksys_manipulate` | 1 | MEMPART | `arch/riscv/include/cpu-inline.h:163`; `kernel/ext/manipulate.c:38` |
-| loop without a bound in `ksys_msg_receivev` | 1 | CHANNEL | `arch/riscv/include/cpu-inline.h:163` |
+| loop without a bound in `ksys_channel_create` | 1 | PROCVEC | `arch/riscv/include/cpu-inline.h:163` |
+| loop without a bound in `ksys_manipulate` | 1 | MEMPART | `kernel/ext/manipulate.c:38` |
 | loop without a bound in `ksys_sync_condvar_signal` | 1 | TURNSTILE | `kernel/sync/wait.c:2502` |
-| loop without a bound in `ksys_sync_mutex_lock` | 1 | TURNSTILE | `arch/riscv/include/cpu-inline.h:163` |
 | loop without a bound in `ksys_sync_sem_wait` | 1 | TURNSTILE | `kernel/sync/wait.c:2560` |
-| loop without a bound in `ksys_thread_destroyall` | 1 | PROCVEC | `arch/riscv/include/cpu-inline.h:163` |
-| loop without a bound in `ksys_timer_create` | 1 | PROCVEC | `arch/riscv/include/cpu-inline.h:163` |
+| loop without a bound in `ksys_thread_detach` | 1 | PROCVEC | `kernel/sched/thread.c:20` |
+| loop without a bound in `ksys_thread_join` | 1 | PROCVEC | `kernel/sched/thread.c:20` |
 | loop without a bound in `ksys_timer_info` | 1 | PROCVEC | `kernel/time/timer.c:304` |
 | loop without a bound in `ksys_trace_event` | 1 | RAW | `arch/riscv/include/ticket-lock.h:12` |
 | loop without a bound in `lookup_limits` | 1 | PROCESS | `kernel/object/lookup.c:186` |
+| loop without a bound in `pa_alloc` | 1 | PA | `kernel/ext/pa.c:550, 615, 628, 639, 650, 686, 712` |
+| loop without a bound in `pa_free.part.0` | 1 | PA | `kernel/ext/pa.c:452, 1014` |
+| loop without a bound in `pa_paddr_to_quantum` | 1 | PA | `kernel/ext/pa.c:430` |
 | loop without a bound in `process_clear_as_bindings` | 1 | PROCVEC | `kernel/ext/process.c:106` |
 | loop without a bound in `pte_range_snapshot` | 1 | MEMPART | `kernel/ext/manipulate.c:175` |
 | loop without a bound in `pte_span_hold` | 1 | MEMPART | `kernel/ext/manipulate.c:38` |
 | loop without a bound in `pte_span_snapshot` | 1 | MEMPART | `kernel/ext/manipulate.c:189` |
-| loop without a bound in `remote_ipc_end` | 1 | RAW | `kernel/ipc/message-core.c:491` |
-| loop without a bound in `remote_ipc_send` | 1 | RAW | `kernel/ipc/message-core.c:572` |
-| loop without a bound in `sched_ss_adjust` | 1 | SS_REPL | `arch/riscv/include/cpu-inline.h:163` |
+| loop without a bound in `rcu_sched_poll` | 1 | RAW | `kernel/sync/rcu.c:52` |
+| loop without a bound in `rcu_sched_scan` | 1 | RAW | `kernel/sync/rcu.c:281` |
+| loop without a bound in `rtmux_cap_sweep_begin` | 1 | RAW | `kernel/cap/table.c:85` |
+| loop without a bound in `sched_thread` | 1 | PROCVEC | `kernel/include/thread-prio.h:192, 193` |
 | loop without a bound in `short_iov_copy` | 1 | RAW | `kernel/ipc/fastmsg.c:1841` |
-| loop without a bound in `stop_threads` | 1 | STOP | `arch/riscv/include/cpu-inline.h:163`; `kernel/sched/dispatch.c:3586` |
-| loop without a bound in `strap_handler_c` | 1 | RAW | `arch/riscv/trap-handler.c:120` |
-| loop without a bound in `strlen` | 1 | RAW | `kernel/startup/lib/mem.c:137` |
+| loop without a bound in `strap_handler_c` | 1 | RAW | `arch/riscv/include/sv39-lookup.h:462`; `arch/riscv/trap-handler.c:120` |
 | loop without a bound in `strncmp` | 1 | RAW | `kernel/startup/lib/mem.c:104` |
-| loop without a bound in `thread_create` | 1 | PROCVEC | `arch/riscv/include/cpu-inline.h:163` |
 | loop without a bound in `thread_destroy` | 1 | PROCVEC | `kernel/include/smpswitch.h:71`; `kernel/thread/lifecycle.c:1196` |
 | loop without a bound in `thread_exit_handover` | 1 | PROCVEC | `kernel/thread/lifecycle.c:1259` |
+| loop without a bound in `thread_reap_poll` | 1 | RAW | `kernel/include/smpswitch.h:71`; `kernel/thread/lifecycle.c:1429` |
+| loop without a bound in `thread_specret` | 1 | PROCVEC | `kernel/include/thread-prio.h:190, 193` |
 | loop without a bound in `vector_add_grow` | 1 | PROCVEC | `arch/riscv/include/cpu-inline.h:163`; `kernel/object/vector.c:196` |
 | loop without a bound in `xfer_iov_sum` | 1 | RAW | `kernel/xfer/check.c:152, 167` |
 | loop without a bound in `xfer_memchk` | 1 | RAW | `kernel/xfer/check.c:87` |
-| loop without a bound in `xfer_probe` | 1 | RAW | `kernel/xfer/copy.c:47, 50` |
-| remote_ipc_send+0x188: indirect jump without a target set | 1 | PROCVEC |  |
-| sched_thread+0x574: indirect jump without a target set | 1 | SS_REPL |  |
-| sync_thread_cleanup+0x54c: indirect jump without a target set | 1 | TURNSTILE_OWNER |  |
-| thread_create+0x754: indirect jump without a target set | 1 | PROCVEC |  |
+| rcu_sched_synchronize_detail+0x47c: indirect jump without a target set | 1 | PROCVEC |  |
 | thread_destroy+0x2ac: unknown instruction .word | 1 | PROCVEC |  |
-| thread_specret+0x4b8: indirect jump without a target set | 1 | MEMPART |  |
-| thread_stop_clear_locked+0x90: indirect jump without a target set | 1 | PROCVEC |  |
 | usr_fault+0xac: indirect jump without a target set | 1 | RAW |  |
 
 ### What the trap bound of M2 still needs
@@ -526,35 +535,30 @@ A window can have several causes, so the counts do not add up.
 
 | Raw window | Starts at | Still missing |
 | --- | --- | --- |
-| `startup_entry+0x1a0` | `arch/riscv/include/cpu-inline.h:51` | indirect jump without a target set (`kernel/printk/kprintf.c:167`); sstatus gets a value that is not known (`arch/riscv/include/cpu-inline.h:51`); indirect jump without targets (`kernel/object/alloc.c:201, 329`; `kernel/printk/kprintf.c:167`); loop without a bound in `memset` (`kernel/startup/lib/mem.c:38`); loop without a bound in `memmove` (`kernel/startup/lib/mem.c:74, 77`); loop without a bound in `kernel_entry` (`kernel/init/entry.c:46`); loop without a bound in `kprintf_emit` (`kernel/printk/kprintf.c:72, 342`); loop without a bound in `kvsnprintf` (`kernel/printk/kprintf.c:151, 167, 264`); loop without a bound in `_sreallocfunc` (`arch/riscv/include/cpu-inline.h:163`; `kernel/object/alloc.c:112, 154`) |
-| `init_cpu+0x24` | `arch/riscv/include/cpu-inline.h:51` | indirect jump without a target set (`kernel/printk/kprintf.c:167`); sstatus gets a value that is not known (`arch/riscv/include/cpu-inline.h:51`); indirect jump without targets (`kernel/printk/kprintf.c:167`); cycle with 2 entries (`arch/riscv/startup/init-cpu.c:22`); loop without a bound in `cmdline_has` (`arch/riscv/startup/init-cpu.c:22, 26`); loop without a bound in `strncmp` (`kernel/startup/lib/mem.c:104`); loop without a bound in `strlen` (`kernel/startup/lib/mem.c:137`); loop without a bound in `kvsnprintf` (`kernel/printk/kprintf.c:151, 167, 264`) |
-| `cpu_idle+0xec` | `arch/riscv/cpu-misc.c:471` | indirect jump without a target set (`arch/riscv/cpu-misc.c:552`); the nesting depth leaves 0 to 8 (`kernel/include/lock.h:132`); recursion kernel_exit > kernel_exit; where it ends depends on an excluded branch that no row meets |
-| `cpu_idle+0x22c` | `arch/riscv/cpu-misc.c:588` | indirect jump without a target set (`arch/riscv/cpu-misc.c:552`); the nesting depth leaves 0 to 8 (`kernel/include/lock.h:132`); recursion kernel_exit > kernel_exit; where it ends depends on an excluded branch that no row meets |
-| `cpu_idle+0x314` | `arch/riscv/cpu-misc.c:523` | indirect jump without a target set (`arch/riscv/cpu-misc.c:552`); the nesting depth leaves 0 to 8 (`kernel/include/lock.h:132`); recursion kernel_exit > kernel_exit; where it ends depends on an excluded branch that no row meets |
-| `cpu_idle+0x3a8` | `arch/riscv/cpu-misc.c:625` | indirect jump without a target set (`arch/riscv/cpu-misc.c:552`); the nesting depth leaves 0 to 8 (`kernel/include/lock.h:132`); recursion kernel_exit > kernel_exit; where it ends depends on an excluded branch that no row meets |
-| `kernel_exit+0x1fc` | `arch/riscv/exit.c:335` | sstatus gets a value that is not known (`arch/riscv/entry.S:67`); recursion kernel_exit > kernel_exit; where it ends depends on an excluded branch that no row meets |
-| `kernel_exit+0x218` | `arch/riscv/exit.c:121` | indirect jump without a target set (`arch/riscv/cpu-misc.c:552`); the nesting depth leaves 0 to 8 (`kernel/include/lock.h:132`); recursion kernel_exit > kernel_exit; where it ends depends on an excluded branch that no row meets |
-| `kernel_exit+0x408` | `arch/riscv/exit.c:195` | indirect jump without a target set (`arch/riscv/cpu-misc.c:552`; `kernel/sync/rcu.c:52`); the nesting depth leaves 0 to 8 (`kernel/include/lock.h:132`); recursion kernel_exit > kernel_exit; where it ends depends on an excluded branch that no row meets |
-| `kernel_exit+0x448` | `arch/riscv/exit.c:173` | indirect jump without a target set (`arch/riscv/cpu-misc.c:552`); the nesting depth leaves 0 to 8 (`kernel/include/lock.h:132`); recursion kernel_exit > kernel_exit; where it ends depends on an excluded branch that no row meets |
+| `startup_entry+0x1a0` | `arch/riscv/include/cpu-inline.h:51` | sstatus gets a value that is not known (`arch/riscv/include/cpu-inline.h:51`); the length of a call of `memset` is not known (`kernel/object/alloc.c:228`); the length of a call of `memmove` is not known (`kernel/object/alloc.c:222`); loop without a bound in `strlen` (`kernel/startup/lib/mem.c:137`); loop without a bound in `kernel_entry` (`kernel/init/entry.c:46`); loop without a bound in `kprintf_emit` (`kernel/printk/kprintf.c:342`); loop without a bound in `kvsnprintf` (`kernel/printk/kprintf.c:151, 167, 264, 282, 309, 314, 322`); loop without a bound in `_sreallocfunc` (`arch/riscv/include/cpu-inline.h:163`; `kernel/object/alloc.c:112, 154`) |
+| `init_cpu+0x24` | `arch/riscv/include/cpu-inline.h:51` | sstatus gets a value that is not known (`arch/riscv/include/cpu-inline.h:51`); cycle with 2 entries (`arch/riscv/startup/init-cpu.c:22`); loop without a bound in `cmdline_has` (`arch/riscv/startup/init-cpu.c:22, 26`); loop without a bound in `strncmp` (`kernel/startup/lib/mem.c:104`); loop without a bound in `strlen` (`kernel/startup/lib/mem.c:137`); loop without a bound in `kvsnprintf` (`kernel/printk/kprintf.c:151, 167, 264, 282, 309, 314, 322`) |
+| `cpu_idle+0xec` | `arch/riscv/cpu-misc.c:471` | the nesting depth leaves 0 to 8 (`kernel/include/lock.h:132`); recursion kernel_exit > kernel_exit |
+| `cpu_idle+0x22c` | `arch/riscv/cpu-misc.c:588` | the nesting depth leaves 0 to 8 (`kernel/include/lock.h:132`); recursion kernel_exit > kernel_exit |
+| `cpu_idle+0x314` | `arch/riscv/cpu-misc.c:523` | the nesting depth leaves 0 to 8 (`kernel/include/lock.h:132`); recursion kernel_exit > kernel_exit |
+| `cpu_idle+0x3a8` | `arch/riscv/cpu-misc.c:625` | the nesting depth leaves 0 to 8 (`kernel/include/lock.h:132`); recursion kernel_exit > kernel_exit |
+| `kernel_exit+0x1fc` | `arch/riscv/exit.c:335` | sstatus gets a value that is not known (`arch/riscv/entry.S:67`) |
+| `kernel_exit+0x218` | `arch/riscv/exit.c:121` | the nesting depth leaves 0 to 8 (`kernel/include/lock.h:132`); recursion kernel_exit > kernel_exit |
+| `kernel_exit+0x408` | `arch/riscv/exit.c:195` | the nesting depth leaves 0 to 8 (`kernel/include/lock.h:132`); recursion kernel_exit > kernel_exit; loop without a bound in `rtmux_cap_sweep_begin` (`kernel/cap/table.c:85`); loop without a bound in `connect_soul_finish` (`kernel/ipc/connect.c:74`); loop without a bound in `rcu_sched_scan` (`kernel/sync/rcu.c:281`); loop without a bound in `rcu_sched_poll` (`kernel/sync/rcu.c:52`); loop without a bound in `thread_reap_poll` (`kernel/include/smpswitch.h:71`; `kernel/thread/lifecycle.c:1429`); the length of a call of `memset` is not known (`kernel/object/alloc.c:228`); loop without a bound in `_sreallocfunc` (`kernel/object/alloc.c:112`) |
+| `kernel_exit+0x448` | `arch/riscv/exit.c:173` | the nesting depth leaves 0 to 8 (`kernel/include/lock.h:132`); recursion kernel_exit > kernel_exit |
 | `__kernel_restore+0x4` | `arch/riscv/entry.S:41` | sstatus gets a value that is not known (`arch/riscv/entry.S:67`) |
 | `__strap_entry+0x17c` | `arch/riscv/trap.S:146` | sstatus gets a value that is not known (`arch/riscv/trap.S:151`) |
 | `cpu_fpu_save+0x98` | `arch/riscv/fpcontext.S:67` | sstatus gets a value that is not known (`arch/riscv/fpcontext.S:68`) |
 | `cpu_fpu_restore+0x98` | `arch/riscv/fpcontext.S:114` | sstatus gets a value that is not known (`arch/riscv/fpcontext.S:115`) |
-| `kprintf_emit+0x1c` | `arch/riscv/include/cpu-inline.h:51` | it returns to its caller with interrupts off; loop without a bound in `kprintf_emit` (`kernel/printk/kprintf.c:72`) |
-| `kprintf_emit+0x1bc` | `arch/riscv/include/cpu-inline.h:51` | it returns to its caller with interrupts off |
+| `kprintf_emit+0x1c` | `arch/riscv/include/cpu-inline.h:51` | it returns to its caller with interrupts off; the call at arch/riscv/trap-handler.c:1101: indirect jump without a target set (`arch/riscv/trap-handler.c:1108`); loop without a bound in `kprintf_emit` (`kernel/printk/kprintf.c:72`) |
+| `kprintf_emit+0x1bc` | `arch/riscv/include/cpu-inline.h:51` | it returns to its caller with interrupts off; the call at arch/riscv/trap-handler.c:1101: indirect jump without a target set (`arch/riscv/trap-handler.c:1108`) |
 | `irqoff_read+0x8` | `kernel/core/globals.c:197` | loop without a bound in `irqoff_read` (`kernel/core/globals.c:170, 201`) |
-| `irqoff_reset+0xc` | `kernel/core/globals.c:212` | loop without a bound in `memset` (`kernel/startup/lib/mem.c:38`) |
-| `kspinlock_lock+0x0` | `kernel/include/lock.h:130` | it returns to its caller with interrupts off |
-| `ksys_clock_time+0x268` | `kernel/time/clock.c:120` | loop without a bound in `memset` (`kernel/startup/lib/mem.c:38`) |
+| `irqoff_reset+0xc` | `kernel/core/globals.c:212` | the length of a call of `memset` is not known (`kernel/core/globals.c:186`) |
+| `kspinlock_lock+0x0` | `kernel/include/lock.h:130` | it returns to its caller with interrupts off; `ksys_msg_receivev` can be called through a pointer; loop without a bound in `msg_channel_match_locked.part.0` (`kernel/ipc/fastmsg.c:660, 680`) |
 | `ksys_trace_event+0x2b0` | `kernel/trace/instr/trace.c:663` | loop without a bound in `ksys_trace_event` (`arch/riscv/include/ticket-lock.h:12`) |
-| `ksys_trace_event+0x87c` | `kernel/trace/instr/trace.c:723` | loop without a bound in `memset` (`kernel/startup/lib/mem.c:38`); loop without a bound in `pa_free.part.0` (`kernel/ext/pa.c:452, 1014`); loop without a bound in `pa_paddr_to_quantum` (`kernel/ext/pa.c:430`); loop without a bound in `pa_alloc` (`kernel/ext/pa.c:550, 615, 628, 639, 650, 686, 712, 895, 1125`) |
 | `cost_calib+0x1b8` | `kernel/core/cost-calib.c:65` | loop without a bound in `cost_calib` (`kernel/core/cost-calib.c:78`) |
-| `interrupt_unmask_count+0x64` | `kernel/irq/core.c:746` | it returns to its caller with interrupts off |
-| `interrupt_unlink_locked+0xc8` | `kernel/irq/core.c:343` | indirect jump without a target set (`kernel/irq/core.c:679`); indirect jump without targets (`kernel/irq/core.c:679`); loop without a bound in `interrupt_unlink_locked` (`kernel/irq/core.c:347`) |
-| `trace_flushbuffer+0x60` | `kernel/trace/core.c:131` | loop without a bound in `memset` (`kernel/startup/lib/mem.c:38`) |
-| `add_trace_event+0x7c` | `kernel/trace/core.c:447` | loop without a bound in `add_trace_event` (`arch/riscv/include/cpu-inline.h:163`); loop without a bound in `memset` (`kernel/startup/lib/mem.c:38`) |
-| `add_trace_event+0x324` | `kernel/trace/core.c:528` | loop without a bound in `memset` (`kernel/startup/lib/mem.c:38`) |
-| `__strap_entry+0x0` | `arch/riscv/trap.S:21` | indirect jump without a target set (`arch/riscv/cpu-misc.c:552`; `kernel/fault/core.c:106`; `kernel/ipc/fastmsg.c:318`; `kernel/xfer/core.c:454, 532`); sstatus gets a value that is not known (`arch/riscv/entry.S:67`; `arch/riscv/fpcontext.S:31, 78`; `arch/riscv/trap.S:151`); the nesting depth leaves 0 to 8 (`kernel/include/lock.h:132, 157`); recursion kernel_exit > kernel_exit; indirect jump without targets (`kernel/ipc/fastmsg.c:318`; `kernel/ipc/message-core.c:585`; `kernel/xfer/core.c:454, 532`); cycle with 2 entries (`kernel/ipc/fastmsg.c:284`; `kernel/xfer/message.c:77`); loop without a bound in `memset` (`kernel/startup/lib/mem.c:38`); loop without a bound in `memmove` (`kernel/startup/lib/mem.c:74, 77`); loop without a bound in `strap_handler_c` (`arch/riscv/trap-handler.c:120`); loop without a bound in `kprintf_rl_admit` (`kernel/printk/kprintf.c:427, 437, 438`); loop without a bound in `rtmux_cap_transfer_to_ctx` (`kernel/cap/table.c:177, 180, 751, 794, 804`); loop without a bound in `fastmsg_native_cap_install_buffer` (`kernel/ipc/fastmsg.c:144, 173, 179, 183`); loop without a bound in `short_iov_copy` (`kernel/ipc/fastmsg.c:1841`); loop without a bound in `match_deliver_buffered` (`kernel/ipc/fastmsg.c:931`); loop without a bound in `msg_channel_match_locked.part.0` (`kernel/ipc/fastmsg.c:654, 660, 680`); loop without a bound in `interrupt_unmask_for_thread` (`arch/riscv/include/cpu-inline.h:163`); loop without a bound in `xfer_stored_locked` (`arch/riscv/include/sv39-lookup.h:121`; `kernel/mm/map-xfer.c:302, 321, 322`); loop without a bound in `mm_xfer_stored` (`kernel/mm/map-xfer.c:361`); loop without a bound in `remote_ipc_end` (`kernel/ipc/message-core.c:491`); loop without a bound in `remote_ipc_send` (`kernel/ipc/message-core.c:572`); loop without a bound in `xfer_skip` (`kernel/xfer/core.c:149`); loop without a bound in `xfermsg_run` (`kernel/xfer/core.c:448, 525`); loop without a bound in `xfer_memchk` (`kernel/xfer/check.c:87`); loop without a bound in `xfer_iov_sum` (`kernel/xfer/check.c:152, 167`); loop without a bound in `xfer_probe` (`kernel/xfer/copy.c:47, 50`); loop without a bound in `xfer_memcpy` (`kernel/xfer/copy.c:171, 178`); loop without a bound in `xfer_cpy_diov` (`kernel/xfer/copy.c:227`); loop without a bound in `xfer_cpy_diov_step` (`include/arch/runtime.h:85`); loop without a bound in `xferiov` (`kernel/xfer/message.c:18, 74, 88`); usr_fault+0xac: indirect jump without a target set |
+| `interrupt_unmask_count+0x64` | `kernel/irq/core.c:746` | it returns to its caller with interrupts off; the call at kernel/irq/interrupt.c:93: the nesting depth leaves 0 to 8 (`kernel/include/lock.h:157`) |
+| `interrupt_unlink_locked+0xc8` | `kernel/irq/core.c:343` | loop without a bound in `interrupt_unlink_locked` (`kernel/irq/core.c:347`) |
+| `__strap_entry+0x0` | `arch/riscv/trap.S:21` | indirect jump without a target set (`kernel/fault/core.c:106`); sstatus gets a value that is not known (`arch/riscv/entry.S:67`; `arch/riscv/fpcontext.S:31, 78`; `arch/riscv/trap.S:151`); the nesting depth leaves 0 to 8 (`kernel/include/lock.h:132, 157`); recursion kernel_exit > kernel_exit; cycle with 2 entries (`kernel/ipc/fastmsg.c:284`; `kernel/xfer/message.c:77`); the length of a call of `memmove` is not known (`kernel/mm/map-xfer.c:100`); loop without a bound in `strap_handler_c` (`arch/riscv/include/sv39-lookup.h:462`; `arch/riscv/trap-handler.c:120`); loop without a bound in `kprintf_rl_admit` (`kernel/printk/kprintf.c:427, 437, 438`); loop without a bound in `rtmux_cap_transfer_to_ctx` (`kernel/cap/table.c:177, 180, 751, 794, 804`); loop without a bound in `fastmsg_native_cap_install_buffer` (`kernel/ipc/fastmsg.c:144, 173, 179, 183`); loop without a bound in `short_iov_copy` (`kernel/ipc/fastmsg.c:1841`); loop without a bound in `xfer_stored_locked` (`arch/riscv/include/sv39-lookup.h:121`; `kernel/mm/map-xfer.c:302, 321, 322`); loop without a bound in `fetch_iov` (`kernel/mm/map-xfer.c:87`); loop without a bound in `mm_map_xfer` (`kernel/mm/map-xfer.c:187, 219, 236`); loop without a bound in `mm_xfer_stored` (`kernel/mm/map-xfer.c:361`); loop without a bound in `xfer_skip` (`kernel/xfer/core.c:149`); loop without a bound in `xfermsg_run` (`kernel/xfer/core.c:448, 525`); loop without a bound in `xfer_memchk` (`kernel/xfer/check.c:87`); loop without a bound in `xfer_iov_sum` (`kernel/xfer/check.c:152, 167`); loop without a bound in `xfer_memcpy` (`kernel/xfer/copy.c:171, 178`); loop without a bound in `xfer_cpy_diov` (`kernel/xfer/copy.c:227`); loop without a bound in `xfer_cpy_diov_step` (`include/arch/runtime.h:85`); loop without a bound in `xferiov` (`kernel/xfer/message.c:18, 74, 88`); usr_fault+0xac: indirect jump without a target set; indirect jump without targets (`kernel/fault/core.c:106`); loop without a bound in `thread_destroyall` (`kernel/thread/lifecycle.c:2239`) |
 
 ## Difference from the specification
 

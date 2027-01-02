@@ -9,6 +9,7 @@ load	name	value	source	evidence_id
 *	SHORT_MSG_LEN	256	kernel/include/objects.h:67 _SHORT_MSG_LEN	-
 *	CHANNEL_SCAN_BATCH	32	kernel/sync/wait.c:431 CHANNEL_SCAN_BATCH	-
 *	NOTIFICATION_SIZE	136	kernel.elf: notification_souls+20: `size` of the pool, sizeof(notification_t)	-
+*	POOL_BYTES_MAX	5984	kernel.elf: *_souls+20: the largest `size` + `align` of the 18 object pools; only `INITSOUL` sets them	-
 *	num_processors	1	CONFIG_PROCESSORS_MAX of the build's config	-
 *	NUM_PRI	256	kernel/include/macros.h:13 NUM_PRI	-
 *	VECTOR_MAX	65534	kernel/include/core/macros.h:537 VECTOR_MAX	-

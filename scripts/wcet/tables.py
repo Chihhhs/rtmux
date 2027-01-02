@@ -89,6 +89,16 @@ def loaded_sha(path, build_id=""):
     return h.hexdigest()
 
 
+def allocated(path):
+    """The bytes of each loaded segment of an ELF file."""
+    with open(path, "rb") as f:
+        d = f.read()
+    off, = struct.unpack_from("<Q", d, 32)
+    size, n = struct.unpack_from("<2H", d, 54)
+    heads = [struct.unpack_from("<2I6Q", d, off + k * size) for k in range(n)]
+    return [d[h[2]:h[2] + h[5]] for h in heads if h[0] == 1]
+
+
 def number(s, what):
     try:
         x = float(s)
