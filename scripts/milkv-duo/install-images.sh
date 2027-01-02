@@ -7,6 +7,8 @@
 # Copy the images of build.sh to the SD card, one directory per configuration,
 # and write images.tsv there and beside the images, where run.sh reads it.
 # The build column is what a ThreadX image prints at boot; run.sh compares the two.
+# The record column is the hash of the build.txt that the images came with, so that
+# run.sh takes nothing from a later build into the manifest.
 # All of them must come from one compiler, or a comparison of two systems would also
 # be one of two compilers.
 # mksd.sh must have prepared the card: fip.bin and uEnv.txt come from it.
@@ -29,16 +31,17 @@ done
 
 tsv=$(mktemp)
 trap 'rm -f "$tsv"' EXIT
+record=-
 row() # <config> <file> <load address> <path> [build]
 {
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(wc -c <"$4" | tr -d ' ')" \
-        "$(sha256sum "$4" | cut -d' ' -f1)" "${5:--}" >>"$tsv"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$1" "$2" "$3" "$(wc -c <"$4" | tr -d ' ')" \
+        "$(sha256sum "$4" | cut -d' ' -f1)" "${5:--}" "$record" >>"$tsv"
 }
 build_of() # <config> <image>: from the line that board.c prints
 {
     LC_ALL=C tr '\0' '\n' <"$2" | LC_ALL=C sed -n "s/^image: config=$1 build=\([!-~]*\)\$/\1/p"
 }
-printf 'config\tfile\tload\tsize\tsha256\tbuild\n' >"$tsv"
+printf 'config\tfile\tload\tsize\tsha256\tbuild\trecord\n' >"$tsv"
 dirty= compiler=
 row - fip.bin - "$mount/fip.bin"
 n=0
@@ -47,6 +50,10 @@ for d in "$images"/*/; do
     c=${d##*/}
     # The QEMU twins never go to the board.
     case $c in *-qemu | '*') continue ;; esac
+    flags=$(sed -n 's/^flags_sha256=//p' "$d/build.txt" 2>/dev/null) || flags=
+    [ -n "$flags" ] && [ "$(sha256sum "$d/flags.tsv" 2>/dev/null | cut -d' ' -f1)" = "$flags" ] ||
+        die "$d lacks the flags.tsv that its build.txt names; build $c again"
+    record=$(sha256sum "$d/build.txt" | cut -d' ' -f1)
     found=0
     with=$(sed -n 's/^compiler=//p' "$d/build.txt" 2>/dev/null) || with=
     [ -n "$with" ] || die "$d/build.txt names no compiler; build $c again"
