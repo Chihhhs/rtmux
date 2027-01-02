@@ -17,6 +17,7 @@ usage: $0 --config <name> [--jobs <n>] [--print-config]
                       their QEMU twins
   TX TX100 TXnc TXM   ThreadX, through build.sh of the ThreadX tree; needs the
                       pins of task C in $EVIDENCE/wiring.tsv
+  TX+t TXM+t          the same two with the trace points of task L
   --print-config      write the effective .config to stdout and stop
 
 RTMux images hold the Thread-Metric tests when TM_ROOT has them.
@@ -58,7 +59,7 @@ R6) opts=SCHED_UP_FAST ;;
 RA) opts=$all
     grep -qs '^config SCHED_UP_FAST$' Kconfig kernel/Kconfig arch/riscv/Kconfig &&
         opts="$opts SCHED_UP_FAST" ;;
-TX | TX100 | TXnc | TXM) opts= ;;
+TX | TX100 | TXnc | TXM | TX+t | TXM+t) opts= ;;
 *) die "unknown configuration $name" ;;
 esac
 tm=$(cd "${TM_ROOT:-../thread-metric-benchmark}" 2>/dev/null && pwd) || tm=
@@ -76,14 +77,16 @@ info() # <build>
 }
 img=build/milkv-duo/images/$name
 case $name in
-TX | TX100 | TXnc | TXM)
+TX | TX100 | TXnc | TXM | TX+t | TXM+t)
     [ $print = 0 ] || die "$name has no RTMux .config"
     [ -n "$tm" ] && [ -n "$threadx" ] || die "$name needs THREADX_ROOT and TM_ROOT"
     wiring=${EVIDENCE:-docs/evidence/milkv-duo}/wiring.tsv
     [ -f "$wiring" ] || die "$name needs $wiring (task C)"
+    trace=
+    case $name in *+t) trace=--trace ;; esac
     mkdir -p "$img"
     TM_ROOT=$tm "$threadx/ports/risc-v64/gnu/example_build/milkv-duo256m/build.sh" \
-        --config "$name" --wiring "$wiring" --out "$img" --jobs "$jobs" >&2 ||
+        --config "${name%+t}" $trace --wiring "$wiring" --out "$img" --jobs "$jobs" >&2 ||
         die "$name: the ThreadX build failed"
     sum=$(cat "$img"/*.bin | sha256sum | cut -c1-12)
     info "$sum" >"$img/build.txt"

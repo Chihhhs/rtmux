@@ -56,7 +56,7 @@ def fake_run():
     rnd = random.Random("" if fault == "twin" else out[out.rindex("raw"):])
     with open(os.environ["FAKE_ORDER"], "a") as f:
         print(out, a.get("--bootarg", ""), *args, file=f)
-    if config.replace("+i", "") not in ("TX", "TX100", "TXM", "R0"):
+    if config.replace("+i", "").replace("+t", "") not in ("TX", "TX100", "TXM", "R0"):
         return 2
     system = "ThreadX" if config.startswith("TX") else "RTMux"
     shown = "R0" if fault == "image" else config
@@ -99,6 +99,10 @@ def fake_run():
     elif mode in ("m3-wake", "wake-rows"):
         log += records("M3", "-", [[i, NONE, NONE, NONE, rnd.randrange(60) - 2]
                                    for i in range(n)], "time")
+    elif mode in ("m4-ipc", "m5-sem", "sem-pair"):
+        m4 = mode == "m4-ipc"
+        log += records("M4" if m4 else "M5", "-",
+                       [[i, 100, 300, NONE if m4 else 0, 500] for i in range(n)])
     elif mode in ("m7-spin", "tickless-active"):
         k = 0 if fault == "quiet" else 60000
         log += [f"{mode}: ticks=1500000000 interrupts={k} stamped=1 records={k}"]
@@ -106,6 +110,9 @@ def fake_run():
             log += records("M7", "-", [[i, 900 + i % 7, 0, NONE, i] for i in range(k)])
     else:
         return 2
+    every = next((x[15:] for x in args if x.startswith("--sample-every=")), None)
+    if every:       # enough for a reader that must not take it
+        log.append(f"TRACE begin format=1 sample_every={every}")
     log.append(f"{system} {mode}: {'FAIL' if fault == 'fail' else 'PASS'}")
     os.makedirs(out)
     with open(os.path.join(out, "boot-1.log"), "w") as f:
@@ -284,7 +291,7 @@ def main():
     ck("a missing log: exit 2", r.returncode == 2 and not os.path.exists(f"{d}/ev2"), r.stderr)
 
     ck("a load without a row: exit 2", matrix("x1", loads="L9")[0] == 2)
-    ck("--trace before task L: exit 2", matrix("x2", "--trace")[0] == 2)
+    traced()
     with open(f"{tmp}/metrics.tsv") as f:
         text = f.read()
     line = next(x for x in text.split("\n") if x.startswith("TX\tL0,L1\tM3"))
@@ -293,6 +300,82 @@ def main():
     rc, out, _ = matrix("x3", configs="TX", loads="L0", metrics="M3")
     ck("a key twice in metrics.tsv: exit 2", rc == 2 and "twice" in out, out)
 
+
+def traced():
+    """--trace: the images, the densities apart, and nothing that reads them as plain."""
+    both = {"configs": "TX,TXM", "loads": "L0,L1", "metrics": "M1,M2,M3,M4,M5,M7", "boots": 1}
+    rc, out, d = matrix("t1", "--trace", "--sample-every", "4", **both)
+    ck("--trace: TX and TXM, every metric", rc == 0 and "decompose.py" in out, out)
+    plan, runs = rows(f"{d}/raw/plan.tsv"), open(f"{d}/order").read().splitlines()
+    yes = [r for r in plan if r["applicable"] == "yes"]
+    spans = {("M2", "t3"), ("M3", "late"), ("M4", "round-trip"), ("M5", "pair")}
+    want = {(c, "L0", "M1", t) for c in ("TX", "TXM") for t in M1_TESTS} | \
+        {(c, x, m, t) for c in ("TX", "TXM") for x in ("L0", "L1") for m, t in spans} | \
+        {(c, "L0", "M7", "cycles") for c in ("TX", "TXM")}
+    ck("the plan has each operation once", len(yes) == len(want) == len(runs) and
+       {(r["config"], r["load"], r["metric"], r["test"]) for r in yes} == want, out)
+    ck("the density is in the plan, the directory and the arguments",
+       {r["sample_every"] for r in plan} == {"4"} and {r["build"] for r in yes} == {"+t"} and
+       all(r["run"].endswith("-every4") and "+t/" in r["run"] for r in yes) and
+       all("-every4/b1" in x and "--sample-every=4" in x for x in runs), runs)
+    ck("a fixture takes as many samples as the trace needs, and a test none",
+       all(("--samples=4096" in x) == ("/m" in x and "m7-spin" not in x) for x in runs), runs)
+    ck("what is not an operation is excluded with a reason",
+       all(r["reason"] != "-" for r in plan if r["applicable"] == "no") and
+       ("M5", "get") in {(r["metric"], r["test"]) for r in plan if r["applicable"] == "no"})
+
+    # The plan is that of one density, and of traced or plain runs, never of both.
+    before = len(runs)
+    for what, extra in (("another density", ("--trace", "--sample-every", "8")),
+                        ("the plain runs", ())):
+        rc, out, _ = matrix("t1", *extra, resume=True, **both)
+        ck(f"{what} into the same directory: refused",
+           rc == 2 and len(open(f"{d}/order").read().splitlines()) == before, out)
+    rc, out, _ = matrix("t1", "--trace", "--sample-every", "4", resume=True, **both)
+    ck("the same again goes on where it was", rc == 0 and
+       len(open(f"{d}/order").read().splitlines()) == before, out)
+
+    def summarize(where):
+        r = subprocess.run([sys.executable, f"{HERE}/summarize.py", "--input", where, "--output",
+                            f"{d}/ev2", "--report", "x"], capture_output=True, text=True,
+                           check=False)
+        return r.returncode, r.stdout + r.stderr
+    rc, out = summarize(f"{d}/raw")
+    ck("summarize: a traced plan: exit 2", rc == 2 and "traced" in out and
+       not os.path.exists(f"{d}/ev2"), out)
+    # A traced log that got among the plain ones.
+    one = {"configs": "TX", "loads": "L0", "metrics": "M5", "boots": 1}
+    rc, out, p = matrix("t2", **one)
+    ck("without --trace the plan is as it was", rc == 0 and
+       "sample_every" not in rows(f"{p}/raw/plan.tsv")[0], out)
+    log = f"{p}/raw/TX/L0/m5-sem/b1/boot-1.log"
+    with open(log) as f:
+        text = f.read()
+    with open(log, "w") as f:
+        f.write(text.replace("RECORDS begin", "TRACE begin format=1\nRECORDS begin"))
+    rc, out = summarize(f"{p}/raw")
+    ck("summarize: a traced log in a plain plan: rejected", rc == 1 and "traced run" in out, out)
+
+    rc, out, d = matrix("t3", "--trace", configs="R0+i", loads="L0", metrics="M1,M5", boots=1)
+    text = open(f"{d}/order").read()
+    ck("--trace: R0+i, at density 1", rc == 0 and "raw/R0+i/L0/sem-pair-every1/" in text and
+       "--event24" not in text, out + text)
+    for what, message, extra, kw in (
+            ("--sample-every without --trace", "is for --trace", ("--sample-every", "2"), {}),
+            ("density 0", "1 to 1024", ("--trace", "--sample-every", "0"), {}),
+            ("density 1025", "1 to 1024", ("--trace", "--sample-every", "1025"), {}),
+            ("the plain R0", "R0+i", ("--trace",), {"configs": "R0"}),
+            ("M6", "M6 is not traced", ("--trace",), {"metrics": "M6"}),
+            ("M7 at a density that 60 s do not hold", "--sample-every 57",
+             ("--trace", "--sample-every", "58"), {"metrics": "M7"})):
+        rc, out, _ = matrix("x2", *extra, **{**one, **kw})
+        ck(f"{what}: exit 2", rc == 2 and message in out, out)
+    ck("M7 at the last density that fits", matrix("x2", "--trace", "--sample-every", "57",
+                                                  "--dry-run", **{**one, "metrics": "M7"})[0] == 0)
+
+
+M1_TESTS = ("basic", "cooperative", "preemptive", "interrupt", "interrupt-preemption", "message",
+            "synchronization", "memory")
 
 if __name__ == "__main__":
     if "FAKE_ORDER" in os.environ and "--mode" in sys.argv:

@@ -66,12 +66,56 @@ The marks in the tests work as they are. The interrupt handler is a thread on
 RTMux, so its context (8) is found in a thread and not in a trap, and that thread
 counts as part of the round.
 
+## The metric fixtures (M2 to M5, M7)
+
+`trace-format.md` has the begin and the end of each. The kernel stream needs nothing
+new for them except a thread role. The user side needs, in each fixture of
+`tests/userland/rt-latency`:
+
+- The marks of `tm-operation.h` beside the stamps, as in
+  `ports/risc-v64/gnu/example_build/milkv-duo256m/fixtures` of the ThreadX tree, with
+  `TM_OPERATION_WARMUP=1000` and `tm_operation_finish()` before the samples
+  are printed. Build them without `TM_TRACE` for the plain images.
+- `--sample-every=` and `--trace-ops=`. `matrix.py --trace` adds the first to the
+  arguments of the mode, for `wake-rows` after the positional ones.
+- ` metric=<M> load=<L>` in the `TRACE run` line, and ` variant=ist` or ` variant=chan`
+  for `chan-load`. With ` test=t2` for `chan-load` under L2, where nobody is woken.
+- A row in `operations.tsv`, with `RTMUX` under `systems`, the mode and the source as
+  `RTMUX_DIR/tests/userland/rt-latency/...`. They are not there yet, since
+  `--check-operations` compares each with marks that exist. `decompose.py` refuses a
+  mode that has none.
+
+| Metric | Mode | Marks |
+|---|---|---|
+| M2 `ist`, `chan` | `chan-load` | `mail`: `BEGIN(0)` and `PASS(0, 8)` before t0; `TAKE(8)` and `PASS(8, 1)` in the thread that handles the interrupt, if it runs user code; `ARRIVE(1)` after t3. All contexts have to share the address space of the mailboxes, or the id goes through a box as in M4. Under L2 the round ends at t2, in the context that stamps it |
+| M3 `wake` | `wake-rows` | `release`: `ARM(0)` before the sleep, `END(0)` after the first `time`, then `RELEASE(8, deadline)` with the absolute deadline in `time` ticks |
+| M4 `ipc` | `ipc-payload32` | `message`: `BEGIN(0)`, `END(0)` and `COLLECT(1, box)` in the client, `POST(1, box, id)` in the server. Client and server are two processes, so the box is in a page that both map, set up before the first round. The id is the sequence number of the payload plus 1 |
+| M5 `sem` | `sem-pair` | `mail`: `BEGIN(0)` before t0, `END(0)` after t3 |
+| M7 `spin` | `tickless-active` | `trap`: the handler is in the kernel and the stream in the process. See below |
+
+**M3.** The reader wants the timer interrupt as the first kernel record after the
+deadline. In `operations.tsv` `joins` is `timer` only if a thread of its own wakes the
+sleeper; it then needs ` role=timer` in its `TRACE thread` line and has to run exactly
+once a round. If the interrupt handler does the wake-up, `joins` is `-` and no role is
+needed. `tm_operation_release()` and `TRACE rate` need `rdtime` in user mode.
+
+**M7.** `done()` of the ThreadX fixture is called in the trap, by the stamp that it
+measures. On RTMux that place is in the kernel, so the three marks have to be records
+that the kernel writes, and the operation stream of this fixture one that the kernel
+holds: for each traced interrupt a `BEGIN` with the entry stamp and an `END` with the
+stamp that the sample ends with, both with context 8. The gate has to be open before
+the interrupt comes, since its `ENTER` belongs to the round. This is the one metric
+for which `tm-operation.c` in the test process is not enough.
+
+Each fixture also prints its samples (`RECORDS`), as it does now: `decompose.py`
+compares the parts with them, and the number of rounds with the number of samples.
+
 ## How to tell that it works
 
 ```sh
 scripts/wcet/decompose.py --input <dir with the logs> --output /tmp/d.tsv
 ```
 
-It has to exit with 0 for all eight tests in QEMU. An unbalanced stack names the id
+It has to exit with 0 for all eight tests and each fixture in QEMU. An unbalanced stack names the id
 and what the target had open, in the packed form in hexadecimal: `201` is a service
 (2) with a trap (1) inside it.

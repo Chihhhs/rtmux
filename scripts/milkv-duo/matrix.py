@@ -17,6 +17,12 @@ Boots are taken in an order shuffled from the seed. Calling it again with the
 same arguments goes on where it stopped: a boot that passed is kept, and one that
 did not has to be moved away first, since raw data is never overwritten.
 
+--trace boots the traced images, TX+t and TXM+t and for RTMux R<n>+i (which has to
+be asked for by that name), for M1 to M5 and M7. The plan then has the density of
+--sample-every, and so has the directory of each run. Nothing is summarized: these
+logs are for scripts/wcet/decompose.py, and summarize.py refuses them. Another
+density needs another --out.
+
 Exit 0: all passed; 1: a boot printed FAIL or summarize.py rejected a key;
 2: bad input, or a boot that did not finish.
 """
@@ -35,6 +41,14 @@ COLUMNS = ("config", "load", "metric", "variant", "test", "mode", "samples",
 KEY = ("config", "load", "metric", "variant", "test", "build")
 PLAN = COLUMNS[:8] + ("profile", "boots", "applicable", "reason", "run")
 BOOT_S = 40            # power-on to the start of the mode
+# --trace: the keys that are an operation of docs/wcet/operations.tsv. The others
+# are counters, or spans inside of these.
+TRACED = {("M2", "t3"), ("M3", "late"), ("M4", "round-trip"), ("M5", "pair"), ("M7", "cycles")}
+TRACE_METRICS = ("M1", "M2", "M3", "M4", "M5", "M7")
+TRACE_OPS = 1024       # rounds that a trace holds, the default of --trace-ops
+TRACE_BYTES = 2000     # of records a round, at most
+WARMUP = 1000          # rounds of a fixture that are neither kept nor traced
+SPIN_INTERRUPTS = 60000     # M7: 60 s of a tick of 1 ms
 LINE_RATE = 11520      # bytes a second at 115200 baud
 RECORD_BYTES = 20 * 79 / 57
 
@@ -83,9 +97,37 @@ def fixture_args(r):
     return a + (["--load"] if load else [])
 
 
+def trace_only(k, every):
+    """Make k a key of a traced plan: what is not an operation has a reason."""
+    thread_x = k["config"].startswith("TX")
+    k["sample_every"] = str(every)
+    if k["applicable"] != "yes":
+        return
+    k["build"] = "+t" if thread_x else "+i"
+    if k["config"] in ("TX100", "TXnc"):
+        reason = "only TX and TXM have trace points"
+    elif k["variant"] == "lock":
+        reason = "the lock pair is a probe of the kernel, not an operation"
+    elif k["variant"] == "acquisitions":
+        reason = "a counter, not an operation"
+    elif k["metric"] == "M2" and k["load"] == "L2":     # nothing is woken, so no t3
+        reason = "" if k["test"] == "t2" else "a span inside of t2"
+    elif k["metric"] != "M1" and (k["metric"], k["test"]) not in TRACED:
+        reason = "a count" if k["test"] == "count" else "a span inside of the traced operation"
+    else:
+        reason = ""
+    if reason:
+        k.update(applicable="no", reason=reason)
+    elif k["metric"] not in ("M1", "M7"):
+        k["samples"] = str(TRACE_OPS * every)
+
+
 def duration(run):
     """Projected seconds of one boot: the timed part, then the records."""
     mode, args = run["mode"], run["args"]
+    if run.get("traced"):
+        plain = {"mode": mode, "args": [x for x in args if not x.startswith("--sample-every")]}
+        return duration(plain) + TRACE_OPS * TRACE_BYTES * 79 / 57 / LINE_RATE
     if mode.startswith("tm-"):
         return BOOT_S + 310
     if mode in ("tickless-active", "m7-spin"):
@@ -98,7 +140,7 @@ def duration(run):
     return BOOT_S + n * each + n * RECORD_BYTES / LINE_RATE
 
 
-def expand(rows, configs, loads, metrics, profile, boots):
+def expand(rows, configs, loads, metrics, profile, boots, every=0):
     keys, seen = [], {}
     for r in rows:
         for c in words(r["config"]):
@@ -128,9 +170,11 @@ def expand(rows, configs, loads, metrics, profile, boots):
                 k.update(applicable="no", reason="the bounded profile is an RTMux build")
             else:
                 k["build"] = "+i"
+        if every:
+            trace_only(k, every)
         ident = tuple(k[c] for c in KEY)
         if ident in seen:
-            if profile == "bounded" and seen[ident]["applicable"] == k["applicable"]:
+            if (every or profile == "bounded") and seen[ident]["applicable"] == k["applicable"]:
                 continue  # plain and +i became the same key
             raise Bad(f"metrics.tsv has {' '.join(ident)} twice")
         seen[ident] = k
@@ -140,11 +184,14 @@ def expand(rows, configs, loads, metrics, profile, boots):
         if k["applicable"] != "yes":
             continue
         args = fixture_args(k)
-        image = k["config"] + ("+i" if k["build"] == "+i" else "")
+        if every:       # the counters of an M1 run are not asked for
+            args = ([] if k["metric"] == "M1" else args) + [f"--sample-every={every}"]
+        image = k["config"] + (k["build"] if k["build"] in ("+i", "+t") else "")
         path = next((a[7:] for a in args if a.startswith("--path=")), "")
-        name = "/".join((image, k["load"], k["mode"] + (f"-{path}" if path else "")))
+        name = "/".join((image, k["load"], k["mode"] + (f"-{path}" if path else "") +
+                         (f"-every{every}" if every else "")))
         run = runs.setdefault(name, {"name": name, "image": image, "mode": k["mode"],
-                                     "args": args})
+                                     "args": args, "traced": bool(every)})
         if run["args"] != args:
             raise Bad(f"two keys want different arguments for {name}")
         k["run"] = name
@@ -153,7 +200,9 @@ def expand(rows, configs, loads, metrics, profile, boots):
 
 def tsv(keys):
     f = io.StringIO()
-    w = csv.DictWriter(f, PLAN, delimiter="\t", lineterminator="\n", extrasaction="ignore")
+    # A plan without traces looks as it did before there were any.
+    columns = PLAN + (("sample_every",) if "sample_every" in keys[0] else ())
+    w = csv.DictWriter(f, columns, delimiter="\t", lineterminator="\n", extrasaction="ignore")
     w.writeheader()
     w.writerows(keys)
     return f.getvalue()
@@ -175,6 +224,30 @@ def finished(d):
     return len(rows) == 1 and rows[0]["result"] == "pass"
 
 
+def trace_lists(a, lists):
+    """Check what --trace was given; the density, or 0 without --trace."""
+    if not a.trace:
+        if a.sample_every is not None:
+            raise Bad("--sample-every is for --trace")
+        return 0
+    every = 1 if a.sample_every is None else a.sample_every
+    if not 1 <= every <= 1024:
+        raise Bad("--sample-every has to be 1 to 1024")
+    configs, _, metrics = lists
+    for m in metrics:
+        if m not in TRACE_METRICS:
+            raise Bad(f"{m} is not traced")
+    for i, c in enumerate(configs):
+        if c.endswith("+i"):
+            configs[i] = c[:-2]
+        elif not c.startswith("TX"):
+            raise Bad(f"only the +i build of {c} can be traced: --configs {c}+i")
+    if "M7" in metrics and WARMUP + (TRACE_OPS + 1) * every > SPIN_INTERRUPTS:
+        most = (SPIN_INTERRUPTS - WARMUP) // (TRACE_OPS + 1)
+        raise Bad(f"M7 takes {SPIN_INTERRUPTS} interrupts, enough for --sample-every {most}")
+    return every
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -186,19 +259,21 @@ def main():
     ap.add_argument("--profile", choices=("performance", "bounded"), default="performance")
     ap.add_argument("--out", required=True)
     ap.add_argument("--report", default="baseline.md", help="for summarize.py")
-    ap.add_argument("--trace", action="store_true", help="needs the traces of task L")
-    ap.add_argument("--sample-every", type=int)
+    ap.add_argument("--trace", action="store_true", help="record what decompose.py splits (task L)")
+    ap.add_argument("--sample-every", type=int, metavar="N",
+                    help="trace every Nth round, 1 (default) to 1024")
     ap.add_argument("--dry-run", action="store_true")
     # For the tests.
     ap.add_argument("--table", default=os.path.join(HERE, "metrics.tsv"),
                     help=argparse.SUPPRESS)
     a = ap.parse_args()
-    if a.trace or a.sample_every is not None:
-        raise Bad("--trace needs the path traces of task L, which do not exist yet")
     if a.boots < 1:
         raise Bad("--boots must be positive")
     lists = [list(dict.fromkeys(words(x))) for x in (a.configs, a.loads, a.metrics)]
-    keys, runs = expand(read_table(a.table), *lists, a.profile, a.boots)
+    every = trace_lists(a, lists)
+    keys, runs = expand(read_table(a.table), *lists, a.profile, a.boots, every)
+    if not keys:
+        raise Bad("the plan is empty")
     order = [(r, b) for r in runs for b in range(1, a.boots + 1)]
     random.Random(a.seed).shuffle(order)
     total = sum(duration(r) for r, _ in order)
@@ -250,6 +325,10 @@ def main():
     if worst:
         print("matrix: not every boot passed, so there is no summary", file=sys.stderr)
         return worst
+    if every:
+        print(f"matrix: the traces are whole boots; now scripts/wcet/decompose.py --input {a.out} "
+              "--untraced <the plain runs> --output <table>")
+        return 0
     evidence = os.environ.get("EVIDENCE") or os.path.join(
         HERE, "../../docs/evidence/milkv-duo")
     return subprocess.run(

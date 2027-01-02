@@ -96,6 +96,8 @@ class Boot:
             raise Rejected(f"{path}: the verdict lines are {verdicts}")
         if re.search(r"^(ERROR|FATAL|CASE \S+ FAIL)", self.text, re.M):
             raise Rejected(f"{path}: an error under a PASS")
+        if re.search(r"^TRACE begin ", self.text, re.M):
+            raise Rejected(f"{path}: a traced run, whose figures hold the cost of the trace")
         try:
             self.sets = ds.decode(self.text, path)
             for _, rec in self.sets:
@@ -310,6 +312,8 @@ def main():
             keys = list(csv.DictReader(f, delimiter="\t"))
     except OSError as e:
         raise Missing(str(e)) from e
+    if keys and "sample_every" in keys[0]:
+        raise Missing(f"{a.input}/plan.tsv is of traced runs, which are for decompose.py")
     if not keys or set(KEY) - set(keys[0]):
         raise Missing(f"{a.input}/plan.tsv is not a plan of matrix.sh")
     if len({tuple(k[c] for c in KEY) for k in keys}) != len(keys):

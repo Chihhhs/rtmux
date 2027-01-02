@@ -1,9 +1,10 @@
 # Trace format of the decomposition (task L)
 
 One format for `TX`, `TXM` and RTMux. `scripts/wcet/decompose.py` reads it and
-splits the cycles of an operation into parts. So far `TX` and `TXM` write it, and
-only for M1. The last sections say what `TXM` does in its own way and what the
-others add.
+splits the cycles of an operation into parts. `TX` and `TXM` write it, for M1 and
+for the fixtures of M2, M3, M4, M5 and M7. M6 is not traced. The sections up to
+"The modules" describe M1 and what all metrics share; "The metric fixtures" has the
+rest.
 
 The record and its numbers are defined in
 `ports/common/c906/tm-operation.h` of the Thread-Metric tree (`TM_ROOT`).
@@ -13,7 +14,8 @@ The record and its numbers are defined in
 A traced operation is one **round** of a test: from just before its first action
 to the counter increment that ends it. `operations.tsv` has the begin, the end and
 the contexts of each test, and `decompose.py --check-operations $TM_ROOT` compares
-it with the marks in the test sources.
+it with the marks in the sources, those of the fixtures in `--threadx` (default:
+`$THREADX_ROOT`, or `../threadx`).
 
 A round of the cooperative and the preemptive test holds five of the counts that
 the test reports, one for each thread; a round of the others holds one. Taking
@@ -50,8 +52,8 @@ so a small cost stays in the other rounds as well.
 |---|---|---|---|
 | 0-7 | `stamp` | `cycle` | `cycle` |
 | 8-15 | `value` | the id | the open frames before the event; for `SWITCH_IN` those of the thread that comes |
-| 16-19 | `thread` | 0 | the running thread, 0 when there is none; for `SWITCH_IN` the one that comes |
-| 20 | `type` | 1 `BEGIN`, 2 `JOIN`, 3 `END` | 16 `ENTER`, 17 `EXIT`, 18 `SWITCH_OUT`, 19 `SWITCH_IN` |
+| 16-19 | `thread` | 0; for `RELEASE` the time ticks since the deadline | the running thread, 0 when there is none; for `SWITCH_IN` the one that comes |
+| 20 | `type` | 1 `BEGIN`, 2 `JOIN`, 3 `END`, 4 `RELEASE` | 16 `ENTER`, 17 `EXIT`, 18 `SWITCH_OUT`, 19 `SWITCH_IN` |
 | 21 | `class` | 0 | of the frame; 0 for a switch |
 | 22-23 | `detail` | the context: a Thread-Metric thread id, or 8 for the handler | what the frame is |
 
@@ -113,6 +115,13 @@ TRACE end
 ```
 
 - `operations` were asked for, `sampled` were traced, and `rounds` were run.
+- A fixture adds ` metric=M3 load=L0` to the `TRACE run` line, and its `mode` has no
+  `tm-`. Without them it is M1, whose load is the `--load` of `decompose.py`. A
+  ` variant=` and a ` test=` are needed only if `operations.tsv` has several rows for
+  one mode of one system.
+- `TRACE rate cycles=... time_ticks=...` is there when the stream has a `RELEASE`.
+  ` role=timer` at the end of a `TRACE thread` line names the thread that wakes those
+  that sleep.
 - `cycles` and `time_ticks` are the length of the run since the first round. Their
   ratio turns the intervals of an untraced run into cycles.
 - `board` is `virt` or `c906`. `mode` is `tm-` and the test.
@@ -210,17 +219,96 @@ The kernel stream comes from the resident, with the hooks of `TX`, and
   (`TXM_USER_COUNTERS=3`). The trace also adds a word to `TX_THREAD`, so that
   modules and a resident of which only one is traced do not work together.
 
+## The metric fixtures
+
+A round is one sample of the fixture, and the marks are just outside the stamps that
+the fixture takes of it. Its warm-up (1,000 rounds) is that of the trace too. M7 has
+none, as it keeps every interrupt, so its first samples have no trace. L1 runs the
+load thread of the fixture, which is `other-threads`, and L0 has none.
+
+| Metric | `kind` | Begins | Ends | Contexts |
+|---|---|---|---|---|
+| M2 `t3` | `mail` | before t0, which the store into the GPIO register follows | after t3 in the thread that is woken | 0 stores; 8 is the ISR on `TX` and the handler thread of the module on `TXM`; 1 is woken |
+| M3 `late` | `release` | at the deadline | after the first `time` of the thread | 0 sleeps; the timer thread of ThreadX |
+| M4 `round-trip` | `message` | before t0 in the client | after t3 in the client | 0 the client, 1 the server |
+| M5 `pair` | `mail` | before t0 | after t3 | 0 |
+| M7 `cycles` | `trap` | at the entry stamp of the trap | after the last stamp of the fixture, in the trap | 8 |
+
+The other spans of a fixture (t1, t2, t2b, `get`) lie inside of these and are not
+operations of their own.
+
+**M3 has no code at its begin.** The fixture knows the deadline in `time` only. After
+the end it reads `cycle` and `time` together (the tightest of eight pairs) and files a
+`RELEASE`: the cycle, the id, and in `thread` the time ticks from the deadline until
+then. The reader goes back from there with the `TRACE rate`, which the image measures
+at the end over 10 ms without sleeping, because `cycle` may stop in `wfi` and `TXM`
+idles in one. The begin is therefore good to about one tick of `time` (40 cycles on
+the C906 at 1 GHz), and it is wrong by as much as `cycle` stood still between the
+deadline and the trap, if it did. Two parts are new:
+
+| Part | Cycles |
+|---|---|
+| `release` | from the deadline to the entry of the timer interrupt |
+| `timer-thread` | the timer thread's own code. What it calls has its usual part |
+
+`release` holds the lateness of the timer interrupt itself, the M-mode trap and, in
+the idle loop, the way out of it. The trap that comes is charged to the round also
+when it interrupts the load.
+
+**M4 carries the id in the message.** The sequence number of the fixture is in the
+request already, so nothing is added to it. On `TXM` client and server are two modules
+with address spaces of their own; the server posts its joins to a page that the
+resident maps into both in the traced image only, and the client, which owns the
+operation stream, files them after the end of the round.
+
+**M7 is known to be a round only when it is there.** The fixture arms the gate for the
+next interrupt, and files the `BEGIN` after the `END`, with the entry stamp that it
+measures from. So `BEGIN` has the same stamp as the trap's `ENTER`, which is the one
+case in which that is right. The round ends inside of the trap; the way out is not in
+the metric.
+
+Checks besides those of M1, exit 1:
+
+- an M3 or an M7 round does not begin with the timer interrupt, or the begin of M7 is
+  not its entry
+- the timer thread did not run exactly once in an M3 round
+- an M2 round ends in another thread than the others, or a round with a frame open
+  that does not belong there
+- a message joined that no round sent, one did not come, or came twice
+- the rounds and the samples of the fixture do not match in number, or a traced round
+  has no sample
+
+and exit 2: no `TRACE rate`, no `role=timer`, no samples in the log, an `operations.tsv`
+that does not have the mode once, or a directory of `matrix.py --trace` in which a boot
+of its `plan.tsv` is missing or has another density.
+
+The two comparisons of 5 % apply to the fixtures as follows, again judged only for
+`board=c906`:
+
+- **Parts.** There is no window without gaps, as rounds are spaced. The mean sum of the
+  parts is compared with the mean of what the fixture measured in the same rounds with
+  its own stamps, which the trace did not take.
+- **Traced median.** The median of the samples of the traced rounds against the median
+  of all samples of the plain run. With N above 1 the other rounds are faster, and a
+  median over all of them would pass whatever the tracing costs. That one is in the
+  column `all_samples_error` of the summary, for information.
+
+## Running
+
+```sh
+scripts/milkv-duo/matrix.sh --configs TX,TXM --loads L0,L1 \
+    --metrics M1,M2,M3,M4,M5,M7 --boots 3 --trace --sample-every 1 --out <traced>
+scripts/wcet/decompose.py --input <traced> --untraced <plain> --output <table>
+```
+
+The images are `TX+t` and `TXM+t` of `build.sh`. A directory holds one density, which
+is in its `plan.tsv` and in the name of each run, and never plain runs as well.
+`summarize.py` refuses both the plan and the logs. A fixture takes 1,024 N samples. M7
+takes the 60,000 interrupts of its 60 s, which is enough for N up to 57.
+
 ## Extensions
 
 **RTMux.** See `trace-rtmux.md`.
-
-**M2 to M5 and M7 (slice 3).** A fixture marks its own rounds: M2 begins at the
-store and ends at t3 with the ISR as a context, M3 goes from the wake to the stamp,
-M4 from request to reply with the server as a context, M5 is one pair, and M7 one
-timer interrupt. They need rows in `operations.tsv` with a metric and a variant
-column, and a `metric` in the `TRACE run` line; without one it is M1.
-`matrix.py --trace` passes `--sample-every` on and keeps the densities apart, as
-`decompose.py` refuses boots of one test that differ in it.
 
 `predict.py` takes the rows of its `--config` from the table. For RTMux those are
 the rows of the `+i` twin, the only build that can be traced.
