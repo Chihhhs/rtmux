@@ -29,16 +29,16 @@ TX,TXM	L0,L1	M5	lock,acquisitions	-	-	-	-	no	ThreadX has no kernel lock
 TX,R0,R1,R2,R3,R4,R5,R6,RA	L2	M3	-	-	-	-	-	no	L2 is defined for RTMux path chan only
 TX,R0,R1,R2,R3,R4,R5,R6,RA	L2	M4	-	-	-	-	-	no	L2 is defined for RTMux path chan only
 TX,R0x,R0,R1,R2,R3,R4,R5,R6,RA	L2	M5	-	-	-	-	-	no	L2 is defined for RTMux path chan only
-TX	L0	M6	event24	basic,cooperative,preemptive,interrupt,interrupt-preemption,message,synchronization,memory	tm-{test}	10	plain	yes	-
+TX,TXM	L0	M6	event24	basic,cooperative,preemptive,interrupt,interrupt-preemption,message,synchronization,memory	tm-{test}	10	plain	yes	-
 R0,R1,R2,R3,R4,R5,R6,RA	L0	M6	event24	basic,cooperative,preemptive,interrupt,interrupt-preemption,message,synchronization,memory	tm-{test}	10	plain	yes	-
-TX	L0	M6	event24	pmu	m6-pmu	10	plain	yes	-
+TX,TXM	L0	M6	event24	pmu	m6-pmu	10	plain	yes	-
 R0,R1,R2,R3,R4,R5,R6,RA	L0	M6	event24	pmu	-	-	-	no	an interval with edges is covered by ist and chan
-TX	L0,L1	M6	event24	isr	m2-gpio	1000000	plain	yes	-
+TX,TXM	L0,L1	M6	event24	isr	m2-gpio	1000000	plain	yes	-
 R0,R1,R2,R3,R4,R5,R6,RA	L0,L1	M6	event24	ist,chan	chan-load	1000000	+i	yes	-
 R0,R1,R2,R3,R4,R5,R6,RA	L0,L1	M6	irqoff	ist,chan	chan-load	1000000	+i	yes	-
-TX	L0,L1	M6	irqoff	-	-	-	-	no	ThreadX has no interrupts-off counters
-TX,R0,R1,R2,R3,R4,R5,R6,RA	L1	M6	event24-intervals	-	-	-	-	no	the Thread-Metric tests leave a lowest-priority spinner no time
-TX,R0,R1,R2,R3,R4,R5,R6,RA	L2	M6	-	-	-	-	-	no	L2 is defined for RTMux path chan only
+TX,TXM	L0,L1	M6	irqoff	-	-	-	-	no	ThreadX has no interrupts-off counters
+TX,TXM,R0,R1,R2,R3,R4,R5,R6,RA	L1	M6	event24-intervals	-	-	-	-	no	the Thread-Metric tests leave a lowest-priority spinner no time
+TX,TXM,R0,R1,R2,R3,R4,R5,R6,RA	L2	M6	-	-	-	-	-	no	L2 is defined for RTMux path chan only
 TX,TX100,TXM	L0	M7	spin	count,cycles	m7-spin	-	plain	yes	-
 R0,R1,R2,R3,R4,R5,R6,RA	L0	M7	spin	count	tickless-active	-	plain	yes	-
 R0,R1,R2,R3,R4,R5,R6,RA	L0	M7	spin	cycles	tickless-active	-	+i	yes	-
@@ -61,7 +61,6 @@ TXnc	L0,L1,L2	M5	-	-	-	-	-	no	TXnc is run for M1
 TXM	L2	M5	-	-	-	-	-	no	L2 is defined for RTMux path chan only
 TX100	L0,L1,L2	M6	-	-	-	-	-	no	TX100 is run for M1 and M7
 TXnc	L0,L1,L2	M6	-	-	-	-	-	no	TXnc is run for M1
-TXM	L0,L1,L2	M6	-	-	-	-	-	no	the fixtures are not built as modules yet (task J)
 R0x	L0,L1,L2	M6	-	-	-	-	-	no	R0x is run for M1 and M5
 TXnc	L0,L1,L2	M7	-	-	-	-	-	no	TXnc is run for M1
 R0x	L0,L1,L2	M7	-	-	-	-	-	no	R0x is run for M1 and M5
