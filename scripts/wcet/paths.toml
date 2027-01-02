@@ -18,9 +18,10 @@ Every status is `Asserted`: no Frama-C or CBMC run backs a row here. A bound is 
 code enforces or an assumption says; the longest path, not the likely one, is charged.
 """
 trap = """
-`B_trap = C_hw + W_off + C_entry + I_trap`. `C_entry` has rows. `C_hw` is a property of the
-board that no calibration run measures. `W_off` is the longest of all windows above, so one open
-window is enough to leave it open. Two groups matter most:
+`B_trap = C_hw + W_off + C_entry + I_trap`. `C_entry` has rows. `C_hw` is class `C_hw` of
+`calib.tsv`: the largest span from the store to the pending bit of the PLIC, which
+`gpio-loopback --poll` measures (task C). `W_off` is the longest of all windows above
+(`longest:irqoff`), so one open window is enough to leave it open. Two groups matter most:
 
 - The trap handler's own window starts at `__strap_entry`, where the hardware clears `SIE`, and
   not at a lock. The part that serves a device interrupt (`irqoff_open` to `irqoff_close` in
@@ -30,6 +31,17 @@ window is enough to leave it open. Two groups matter most:
 - Raw `interrupt_disable` and `interrupt_save` spans belong to no lock class. They are collected
   in the class `RAW`, and those without a row are listed here.
 """
+device = """
+it is not cached, so it has no miss and no victim, and it takes as long as the bus and the device
+do. The kernel maps whatever is not RAM as strongly ordered device memory
+(`arch/riscv/cpu-pte.c:54-69`). Every line of these files that names a register is either here or,
+as it only runs at boot or in the setup of the fixture, on no path, which the generator checks.
+The generator also fails when a function on a path reads the base address of a device and has
+no row here.
+"""
+device_base = ["plic_base", "uart_base"]
+# reads that only ask whether there is a device
+device_tests = [["arch/riscv/cpu-misc.c", 458, "if (!plic_base &&"]]
 difference = """
 Task M asks for `paths.tsv` with config, build, path, segment, entry symbol, exit instruction, ELF,
 SHA-256, load and interrupt state. `endpoint` and `lock_class` are kept in addition: they tell the
@@ -49,6 +61,7 @@ libc = "obj/R0+i/lib/libc/libc.so"
 # kernel/ipc/{channel,connect}.c, kernel/sched/dispatch.c and the locks' own files.
 # The first match counts. MSG_COPY is missing: its functions are empty on one hart.
 [lock_class]
+numbers = ["kernel/include/lock.h", "lock_class"]
 call = 'kspinlock_lock|WHEEL_LOCK'
 depth_offset = 0x1b                       # of pc_kspin_depth in pcpu_array[0]
 helpers = ["kernel/include/lock.h", "arch/riscv/include/cpu-inline.h"]
@@ -99,7 +112,50 @@ locks = [
 "kernel/object/vector.c:343" = ["PROCVEC"]
 "kernel/irq/core.c:274" = ["INTREVENT"]
 
+# ---- device accesses
+
+[[device]]
+file = "arch/riscv/plic.c"
+pattern = 'PLIC_REG\('
+elsewhere = [63]                          # plic_init
+site = [
+    { line = 78, text = "*PLIC_REG(PLIC_OFF_SPRIORITY(hart)) = 0;", class = "mmio:plic-threshold", writes = 1 },
+    { line = 91, text = "return (int) *PLIC_REG(PLIC_OFF_SCLAIM(hart));", class = "mmio:plic-claim", reads = 1 },
+    { line = 98, text = "*PLIC_REG(PLIC_OFF_SCLAIM(hart)) =", class = "mmio:plic-complete", writes = 1 },
+    { line = 127, text = "*PLIC_REG(PLIC_OFF_SENABLE(hart)", class = "mmio:plic-enable", reads = 1, writes = 1 },
+    { line = 133, text = "*PLIC_REG(PLIC_OFF_SCLAIM(hart)) =", class = "mmio:plic-complete", writes = 1 },
+]
+
+[[device]]
+file = "kernel/startup/init-intrinfo.c"
+pattern = '^ *\*(PLIC_REG\(|en [|&]=)'
+elsewhere = []
+site = [
+    { line = 49, text = "*PLIC_REG(PLIC_OFF_PRIORITY", class = "mmio:plic-priority", writes = 1 },
+    # one load serves both arms of the if, and the compiler gives it to the second
+    { line = 75, text = "*en |= 1U <<", class = "mmio:plic-enable", writes = 1 },
+    { line = 77, text = "*en &= ~(1U <<", class = "mmio:plic-enable", reads = 1, writes = 1 },
+    { line = 84, text = "*PLIC_REG(PLIC_OFF_PRIORITY", class = "mmio:plic-priority", writes = 1 },
+]
+
+[[device]]
+elf = "chan-load"
+file = "tests/userland/rt-latency/irq-source.h"
+pattern = 'SRC_REG\('
+# 75 is the edge itself, at t0; the others are irq_source_open
+elsewhere = [75, 116, 117, 118, 119, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133]
+site = [
+    { line = 64, text = "SRC_REG(s, 0x1c) = 1;", class = "mmio:gpio", writes = 1 },
+    { line = 66, text = "SRC_REG(s, 0x4c) = s->in_mask;", class = "mmio:gpio", writes = 1 },
+    { line = 68, text = "SRC_REG(s, 0x00) =", class = "mmio:gpio", writes = 1 },
+]
+
 # ---- assumptions
+
+[[assumption]]
+id = "A-MTRAP"
+statement = "Machine mode interrupts the hart only for the timer of `sbi_set_timer`, once for each call at most."
+basis = "OpenSBI v1.9, `lib/sbi/sbi_timer.c`: the trap handler takes the event off the list and `__sbi_timer_update_device` then clears `MIE.MTIP`; only `sbi_timer_smode_event_start` puts it back, and nothing else starts an event. No counter overflow interrupt is set up, and there is no other hart to send an IPI. Read, not tested on the board."
 
 [[assumption]]
 id = "A-OUTERMOST"
@@ -925,6 +981,8 @@ exit = "kernel_exit->irqoff_close:182+"
 # ---- the stages, in the order of execution. A step is
 #   [segment, elf, entry, exit]   steps of one name are alternatives
 #   [segment, "call", stub]       the kernel's part of the call that stub makes
+#   [segment, "calib", class]     a cost of calib.tsv
+#   [segment, "longest", "irqoff"]  the longest row of the interrupts-off windows
 #   [segment, "open", why]        what belongs to the stage and has no row
 # and an address is written as gen-tables.py says (Tables.anchor).
 
@@ -934,8 +992,8 @@ load = "L0,L1"
 endpoint = "trap"
 irq = "off"
 steps = [
-    ["hardware", "open", "C_hw: from the edge at the pin to the first instruction of the trap vector; no calibration run measures it"],
-    ["masked", "open", "W_off: the longest window with interrupts off; irqoff has open rows"],
+    ["hardware", "calib", "C_hw"],
+    ["masked", "longest", "irqoff"],
     ["vector", "kernel", "__strap_entry", "after:__strap_entry>csrrs:cycle#1"],
     ["vector", "kernel", "__strap_entry", "after:__strap_entry>csrrs:cycle#2"],
 ]
@@ -992,8 +1050,8 @@ load = "L0,L1,L2"
 endpoint = "trap"
 irq = "off"
 steps = [
-    ["hardware", "open", "C_hw: from the edge at the pin to the first instruction of the trap vector; no calibration run measures it"],
-    ["masked", "open", "W_off: the longest window with interrupts off; irqoff has open rows"],
+    ["hardware", "calib", "C_hw"],
+    ["masked", "longest", "irqoff"],
     ["vector", "kernel", "__strap_entry", "after:__strap_entry>csrrs:cycle#1"],
     ["vector", "kernel", "__strap_entry", "after:__strap_entry>csrrs:cycle#2"],
 ]

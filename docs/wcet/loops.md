@@ -190,6 +190,30 @@ How often each instruction of these lines runs in one call of the function, over
 | `arch/riscv/trap-handler.c:1034` | `ksys_interrupt_unmask`, `ksys_sync_sem_post`, `ksys_interrupt_wait`, `ksys_msg_sendv`, `ksys_msg_replyv`, `ksys_msg_receivev` | `ksys_call_table`: the kernel calls of the measured stages | A-FIXTURE-CALLS |
 | `kernel/thread/special-return.c:44` | the jump table | the flags of `specialret`, less the arms that only run what never runs on the measured paths | A-NO-CONSOLE,A-NO-TEARDOWN,A-SPECRET,E-SWITCH |
 
+## Device accesses
+
+What `sites.tsv` gives a class of its own, and why the cost of an ordinary access does not do: it is not cached, so it has no miss and no victim, and it takes as long as the bus and the device
+do. The kernel maps whatever is not RAM as strongly ordered device memory
+(`arch/riscv/cpu-pte.c:54-69`). Every line of these files that names a register is either here or,
+as it only runs at boot or in the setup of the fixture, on no path, which the generator checks.
+The generator also fails when a function on a path reads the base address of a device and has
+no row here.
+
+| Access | Class | Instructions |
+| --- | --- | --- |
+| `arch/riscv/plic.c:127` | `mmio:plic-enable` | 2 |
+| `arch/riscv/plic.c:133` | `mmio:plic-complete` | 1 |
+| `arch/riscv/plic.c:78` | `mmio:plic-threshold` | 1 |
+| `arch/riscv/plic.c:91` | `mmio:plic-claim` | 1 |
+| `arch/riscv/plic.c:98` | `mmio:plic-complete` | 1 |
+| `kernel/startup/init-intrinfo.c:49` | `mmio:plic-priority` | 1 |
+| `kernel/startup/init-intrinfo.c:75` | `mmio:plic-enable` | 1 |
+| `kernel/startup/init-intrinfo.c:77` | `mmio:plic-enable` | 2 |
+| `kernel/startup/init-intrinfo.c:84` | `mmio:plic-priority` | 1 |
+| `tests/userland/rt-latency/irq-source.h:64` | `mmio:gpio` | 1 |
+| `tests/userland/rt-latency/irq-source.h:66` | `mmio:gpio` | 1 |
+| `tests/userland/rt-latency/irq-source.h:68` | `mmio:gpio` | 1 |
+
 ## Excluded branches
 
 What is said never to run, and how many branches of `excluded.tsv` follow from it. A bound that leaves such a branch out carries the ID. `all` paths include `irqoff`.
@@ -228,6 +252,7 @@ What is said never to run, and how many branches of `excluded.tsv` follow from i
 
 | ID | Rows | Statement | Basis |
 | --- | --- | --- | --- |
+| A-MTRAP | - | Machine mode interrupts the hart only for the timer of `sbi_set_timer`, once for each call at most. | OpenSBI v1.9, `lib/sbi/sbi_timer.c`: the trap handler takes the event off the list and `__sbi_timer_update_device` then clears `MIE.MTIP`; only `sbi_timer_smode_event_start` puts it back, and nothing else starts an event. No counter overflow interrupt is set up, and there is no other hart to send an IPI. Read, not tested on the board. |
 | A-OUTERMOST | - | A hold is entered with interrupts on and ends at the first instruction that turns them on again. A hold inside another one is charged to the outer one. | How `irqoff_open` and `irqoff_close` measure it (`kernel/include/lock.h:125-170`). |
 | A-ONE-HART | 260 | One hart runs the kernel, and whoever holds a spinlock or writes a seqlock does not lose the hart before it is done. So no one else can hold or change what is waited for, and the wait takes no turn. | `CONFIG_PROCESSORS_MAX=1`; kspinlocks turn interrupts off. That every ticket, capability and seqlock holder runs to the end undisturbed was read, not proven. |
 | A-HARTS | 1 | The system page counts `num_processors` harts, as many as the kernel is built for. | `init_smp` takes the number from the board (`kernel/startup/smp.c:16-19`); only the configuration says 1. |
@@ -288,7 +313,7 @@ What is said never to run, and how many branches of `excluded.tsv` follow from i
 
 ## Parameters without a value
 
-`ipath.py` stops when a row needs one of them. All others are in `params.tsv`, and `params-proposed.md` says where they come from.
+What needs one of them has no bound (`-none`). All others are in `params.tsv`, and `params-proposed.md` says where they come from.
 
 | Name | Load | Why |
 | --- | --- | --- |
@@ -298,10 +323,10 @@ What is said never to run, and how many branches of `excluded.tsv` follow from i
 
 | Path | Endpoint | Rows | Segments without a row |
 | --- | --- | --- | --- |
-| ist | trap | 2 | `hardware`: C_hw: from the edge at the pin to the first instruction of the trap vector; no calibration run measures it; `masked`: W_off: the longest window with interrupts off; irqoff has open rows |
+| ist | trap | 4 | none |
 | ist | service | 8 | `nested-call`: W_kcall: the rest of a kernel call that the edge interrupted; needs the longest stretch between two preemption points of every call that can run then |
 | ist | wake | 47 | none |
-| chan | trap | 2 | `hardware`: C_hw: from the edge at the pin to the first instruction of the trap vector; no calibration run measures it; `masked`: W_off: the longest window with interrupts off; irqoff has open rows |
+| chan | trap | 4 | none |
 | chan | service | 3 | none |
 | chan | wake | 7 | `nested-call`: W_kcall: the rest of a kernel call that the edge interrupted; needs the longest stretch between two preemption points of every call that can run then |
 | M4 | rt | 40 | none |
@@ -486,9 +511,10 @@ A window can have several causes, so the counts do not add up.
 
 ### What the trap bound of M2 still needs
 
-`B_trap = C_hw + W_off + C_entry + I_trap`. `C_entry` has rows. `C_hw` is a property of the
-board that no calibration run measures. `W_off` is the longest of all windows above, so one open
-window is enough to leave it open. Two groups matter most:
+`B_trap = C_hw + W_off + C_entry + I_trap`. `C_entry` has rows. `C_hw` is class `C_hw` of
+`calib.tsv`: the largest span from the store to the pending bit of the PLIC, which
+`gpio-loopback --poll` measures (task C). `W_off` is the longest of all windows above
+(`longest:irqoff`), so one open window is enough to leave it open. Two groups matter most:
 
 - The trap handler's own window starts at `__strap_entry`, where the hardware clears `SIE`, and
   not at a lock. The part that serves a device interrupt (`irqoff_open` to `irqoff_close` in

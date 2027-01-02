@@ -7,16 +7,18 @@
 
 usage: ipath.py --config <name> --paths p.tsv --loops l.tsv --params p.tsv
                 --costs calib.tsv --indirect i.tsv --out bounds.tsv
-                [--cache cache-assumptions.tsv] [--sites sites.tsv]
-                [--interference interference.tsv] [--excluded excluded.tsv]
+                [--excluded excluded.tsv] [--sites sites.tsv]
+                [--cache cache-assumptions.tsv] [--interference interference.tsv]
+                [--cache-shape cache.txt --cache-model cache-model.tsv [--cache-system R0]]
        ipath.py --self-test
 
 The longest path from an entry to an exit is found in the disassembly of the
 linked ELF. By default every instruction is charged a fetch that misses the cache
 and walks the page table, and every data access a miss, a dirty victim and a
-walk; only a row of --cache takes one of them away. All control transfers cost a
-mispredicted branch. The result depends on the measured costs, on params.tsv and
-on every row it names under assumptions, and is no proof.
+walk. A row of --cache takes one of them away, and --cache-shape with --cache-model
+those of the fetches that the rules of fetch.py cover; the column model says which were
+used. All control transfers cost a mispredicted branch. The result depends on the measured
+costs, on params.tsv and on every row it names under assumptions, and is no proof.
 
 Only what can execute on a way to the exit is analyzed. A call falls through when
 its callee can return, which is derived from the callee's code (Paths.settle). A
@@ -27,16 +29,19 @@ Tables (TSV; an address is hexadecimal or symbol+offset):
   paths     config build path segment endpoint lock_class entry exit elf sha256
             load irq. exit is `ret` (the entry function returns), `sret`, an
             address, which is not executed any more, or after:<address>, which is
-            the last one executed. An entry `calib:<class>` is
-            that cost. Rows of one segment are alternatives and the largest
-            counts; the segments of an endpoint add up, and so do the endpoints
+            the last one executed. An entry `calib:<class>` is that cost. An
+            entry `longest:irqoff` is the longest row of endpoint irqoff, W_off of
+            the specification; it counts as open while one of those rows is open or
+            has no cost. Rows of one segment are alternatives and the largest counts; the segments of an endpoint add up, and so do the endpoints
             trap, service and wake, in that order. Endpoint irqoff gives one
             bound a lock class; the class RAW is for windows without a lock.
             An entry `open:<why>` says that something which belongs to the
             endpoint is not analyzed. Such an endpoint, and every later one that
             adds it, is written as <endpoint>-part: the sum of what is there, and
             no bound. So is every irqoff class while an instruction of an ELF that
-            clears sstatus.SIE is the entry of no irqoff row.
+            clears sstatus.SIE is the entry of no irqoff row. An optional column
+            lock_number has the number of the class in enum lock_class; it goes to
+            the output, where validate.py needs it.
   loops     elf address bound source evidence_file evidence_id status [kind] [paths].
             address is the loop header, bound how often its back edges are taken,
             an integer expression over params. status: Proven, Checked (bounded)
@@ -73,7 +78,15 @@ Tables (TSV; an address is hexadecimal or symbol+offset):
             An optional column evidence_id, for the rows of a source only, names
             the assumptions behind a value.
   cache     elf address access (fetch|data) drops (miss, wb, walk; a list) argument
-  sites     elf address class: what an instruction really is, as a device access
+  sites     elf address class: what an instruction really is, as a device access.
+            The class mmio:<x> is taken from the costs, or else mmio. A device is not
+            cached, so an mmio access has no miss and no victim; its walk stays.
+
+Machine mode. An ecall of the kernel costs class sbi, the call, and class mtrap, the
+machine-mode timer interrupt that it can set up: the firmware turns the interrupt off when
+it comes and on again only in sbi_set_timer (A-MTRAP). One more mtrap is in every bound,
+for a timer set before. An ecall of a program is the trap into the kernel and costs class
+ecall, which no other class stands for. An ELF with an sret is the kernel's.
 
 elf is a path relative to the table's directory, or its base name in the tables
 after paths.tsv.
@@ -81,11 +94,16 @@ after paths.tsv.
 In the output, proven, checked and asserted count the loop, region and excluded rows
 that a bound depends on, and assumptions lists the evidence_id of these, of the
 indirect rows and of the params rows of every source that delays the endpoint, with
-the number of rows of each.
+the number of rows of each. An endpoint without a cost is written as <endpoint>-none with
+the bound NA. That is so for what needs the missing piece, and for nothing else: a later
+stage needs the stages before it, and what a source delays needs the cost of the source.
+reason says what is open or missing. A bound is a whole number of cycles, rounded up from
+an exact sum.
 
-Exit 0 every path has a bound, or is marked as a part; 1 one has none: an ELF with another hash, control
-flow that is not resolved, a cycle without a bound, recursion, a cost class that
-is missing, or a horizon that is passed; 2 a table that cannot be read.
+Exit 0 every path has a bound, or is marked as a part; 1 one has none: an ELF with another
+hash, control flow that is not resolved, a cycle without a bound, recursion, a parameter
+or a cost class that is missing, or a horizon that is passed (--out is written with the
+others); 2 a table that cannot be read.
 """
 
 import argparse
@@ -95,9 +113,11 @@ import hashlib
 import math
 import os
 import re
+import struct
 import subprocess
 import tempfile
 
+import fetch
 import tables as t
 
 INSN = re.compile(r"^\s*([0-9a-f]+):\t([\w.]+)(?:\t([^#<]*))?")
@@ -116,10 +136,12 @@ ALU = {"addi", "addiw", "add", "addw", "sub", "subw", "lui", "auipc", "li", "mv"
 STOP = {"ebreak", "unimp", "mret"}
 ENDPOINTS = ("trap", "service", "wake")
 PART = "-part"  # of an endpoint that is no bound, as something of it is open
+NONE = "-none"  # of an endpoint without a cost
+LONGEST = "longest:irqoff"
 STATUS = ("Proven", "Checked (bounded)", "Asserted")
 OUT = ("config", "build", "profile", "load", "path", "endpoint", "lock_class", "unit",
        "bound", "interference", "elf_sha256", "terms", "counts", "proven", "checked",
-       "asserted", "assumptions", "open", "block_costs")
+       "asserted", "assumptions", "open", "block_costs", "lock_number", "model", "reason")
 
 Insn = collections.namedtuple("Insn", "addr size op args")
 
@@ -157,7 +179,17 @@ class Elf:
     def __init__(self, path):
         self.path, self.name = path, os.path.basename(path)
         with open(path, "rb") as f:
-            self.sha = hashlib.sha256(f.read()).hexdigest()
+            d = f.read()
+        self.sha = hashlib.sha256(d).hexdigest()
+        self.segments = []  # (virtual, physical, size) of what is loaded
+        try:
+            at, (size, n) = struct.unpack_from("<Q", d, 32)[0], struct.unpack_from("<2H", d, 54)
+            for k in range(n):
+                kind, _, _, va, pa, _, room, _ = struct.unpack_from("<2I6Q", d, at + k * size)
+                if kind == 1:
+                    self.segments.append((va, pa, room))
+        except struct.error as e:
+            raise t.Invalid(f"{path}: a broken ELF file: {e}") from e
         tool = os.environ.get("OBJDUMP") or \
             os.environ.get("CROSS_COMPILE", "riscv-none-elf-") + "objdump"
         try:
@@ -180,6 +212,8 @@ class Elf:
             elif m := LABEL.match(line):
                 self.symbols.setdefault(m.group(2), []).append(int(m.group(1), 16))
                 self.names.setdefault(int(m.group(1), 16), m.group(2))
+        # Only supervisor code returns from a trap; an ecall is an SBI call there.
+        self.supervisor = any(i.op == "sret" for i in self.insns.values())
 
     def address(self, s):
         m = re.fullmatch(r"(?:0x)?([0-9a-f]{4,16})", s)
@@ -231,7 +265,9 @@ class Costs:
         for r in t.read(path, ("class", "max", "cost_kind", "includes", "base_class", "sample")):
             if r["cost_kind"] not in ("total", "increment"):
                 raise t.Invalid(f"{path}: {r['class']} has no rule (cost_kind)")
-            r["max"] = t.number(r["max"], f"{path}: {r['class']}")
+            r["max"] = t.exact(r["max"], f"{path}: {r['class']}")
+            if r["max"] < 0:
+                raise t.Invalid(f"{path}: {r['class']} is negative")
             old = self.rows.get(r["class"])  # one row a load: the largest counts
             if not old or old["max"] < r["max"]:
                 self.rows[r["class"]] = r
@@ -247,6 +283,16 @@ class Costs:
             raise t.Invalid(f"class {c} is its own base")
         base = self.get(r["base_class"], seen + (c,)) if r["cost_kind"] == "increment" else 0
         return r["max"] + base
+
+
+class Unset(str):
+    """In place of a bound that cannot be evaluated: why. Only who needs it fails."""
+
+
+def given(x):
+    if isinstance(x, Unset):
+        raise t.Failed(x)
+    return x
 
 
 def reachable(heads, succ, without=()):
@@ -282,6 +328,9 @@ class Paths:
         self.plain = Paths(elf, costs, {}, targets, {}, {}) if self.cuts else None
         self.returns, self.known, self.shape, self.reach = set(), set(), {}, {}
         self.whole, self.jumps = {}, {}
+        self.fetch, self.reload = None, collections.Counter()  # see fetch.py
+        self.feet, self.scoped = {}, False  # {(entry, goal): the lines it can fetch}
+        self.weights = {}  # of run(), where nothing else changes them
         self.forget()
 
     def forget(self):
@@ -290,21 +339,45 @@ class Paths:
         self.used_counts = set()
         self.charge_goal = False  # is an address goal the last instruction executed?
 
+    def priced(self, i):
+        if not self.fetch:
+            return self.weight(i)
+        key = i.addr, self.fetch.key(i)
+        if key not in self.weights:
+            self.weights[key] = self.weight(i)
+        return self.weights[key]
+
     def weight(self, i):
         cls, special, data = classify(i.op)
+        device = False
         if i.addr in self.sites:
             cls, special = self.sites[i.addr], None
+            base = cls.partition(":")[0]
+            device = base == "mmio"
+            cls = cls if self.costs.has(cls) else base
         elif cls is None:
             raise t.Failed(f"{self.elf.where(i.addr)}: unknown instruction {i.op}")
         elif special:
             detail = i.args[1] if i.op.startswith("csr") else i.op
             cls = f"{cls}:{detail}" if self.costs.has(f"{cls}:{detail}") else cls
+        elif cls == "sbi" and not self.elf.supervisor:
+            cls = "ecall"
         c = collections.Counter({cls: 1})
-        for access in ("fetch", "data") if data else ("fetch",):
+        cuts = self.fetch and self.fetch.shape.time_cuts and \
+            i.op.startswith("csr") and i.args[1] == "time"
+        if cls == "sbi":  # two cuts: the call, and the interrupt that it can set up
+            c["mtrap"] += 1
+            cuts = 2
+        for k, n in self.reload.items():
+            c[k] += cuts * n
+        miss, walk = self.fetch.charge(i) if self.fetch else (1, 1)
+        for access, parts in (("fetch", {"miss": miss, "walk": walk}),
+                              ("data", {"miss": 1, "walk": 1, "wb": 1} if data else {})):
             gone = self.hits.get((i.addr, access), ())
-            for part in ("miss", "walk") + (("wb",) if access == "data" else ()):
-                if part not in gone:
-                    c[part] += 1
+            for part, n in parts.items():
+                if n and part not in gone and not (
+                        device and access == "data" and part != "walk"):
+                    c[part] += n
         return Cost(sum(self.costs.get(k) * n for k, n in c.items()), c)
 
     def flow(self, i):
@@ -458,9 +531,27 @@ class Paths:
         if entry in stack:
             raise t.Failed("recursion: " + " -> ".join(
                 self.elf.where(a) for a in stack + (entry,)))
-        if (entry, goal) not in self.memo:
-            self.memo[entry, goal] = self.search(entry, goal, stack + (entry,))
-        return self.memo[entry, goal]
+        if not self.scoped:
+            if (entry, goal) not in self.memo:
+                self.memo[entry, goal] = self.search(entry, goal, stack + (entry,))
+            return self.memo[entry, goal]
+        # Rule `resident` of fetch.py for this call: its lines that fit are paid for here,
+        # once, besides those that a call around it has paid for. It need not be cheaper.
+        outer, lines = self.fetch.resident, self.feet[entry, goal]
+        held = outer & lines
+        key = entry, goal, held
+        if key not in self.memo:
+            more = self.fetch.keep(lines) - held
+            got = []
+            for new in (frozenset(), more) if more else (more,):
+                self.fetch.resident = held | new
+                x = self.search(entry, goal, stack + (entry,))
+                if x and new:
+                    x = plus(x, Cost(self.costs.get("miss"), collections.Counter(miss=1)), len(new))
+                got.append(x)
+            self.fetch.resident = outer
+            self.memo[key] = None if None in got else min(got, key=lambda x: x.cycles)
+        return self.memo[key]
 
     def search(self, entry, goal, stack):
         self.settle(entry)
@@ -506,12 +597,16 @@ class Paths:
         own, cost, inner = {}, {}, {}
         for a in sorted(live):
             own[a] = cost[a] = ZERO if a == goal and not self.charge_goal else \
-                self.weight(self.elf.insns[a])
+                self.priced(self.elf.insns[a])
             if calls.get(a) and succ[a]:
                 cost[a] = plus(own[a], largest(self.longest(c, "ret", stack) for c in calls[a]
                                                if self.can_return(c)))
             if into.get(a):
                 inner[a] = largest(self.longest(c, goal, stack) for c in into[a])
+        if self.fetch and self.fetch.shape.resident and not self.scoped:
+            self.feet[entry, goal] = self.fetch.footprint(live).union(
+                *(self.feet.get((c, "ret"), ()) for a in live if succ[a] for c in calls.get(a, ())),
+                *(self.feet.get((c, goal), ()) for a in live for c in into.get(a, ())))
         extra = self.capped(entry, raw, cost)
         entry = self.collapse(entry, succ, own, cost, inner)
         order, back = self.loops(entry, succ)
@@ -548,7 +643,7 @@ class Paths:
         for a in sorted(self.counts.keys() & cost.keys()):
             # The same argument with T = {a}.
             self.used_counts.add(a)
-            extra, cost[a] = plus(extra, cost[a], self.counts[a][0]), ZERO
+            extra, cost[a] = plus(extra, cost[a], given(self.counts[a][0])), ZERO
         if entry not in self.elf.names:  # the counter may have any value
             return extra
         for b in sorted(self.totals.keys() & succ.keys() & cost.keys()):
@@ -558,7 +653,7 @@ class Paths:
             for a in sorted(cost.keys() - after):
                 if a in reachable(succ[a], succ) and (
                         a == b or a not in reachable(succ[a], succ, {b})):
-                    extra = plus(extra, cost[a], min(most, self.totals[b][0]))
+                    extra = plus(extra, cost[a], min(most, given(self.totals[b][0])))
                     cost[a] = ZERO
         return extra
 
@@ -673,7 +768,7 @@ class Paths:
         if head not in self.bounds:
             raise t.Failed(f"{self.elf.where(head)}: a cycle without a bound")
         self.used.add(head)
-        return self.bounds[head][0]
+        return given(self.bounds[head][0])
 
     def arrivals(self, group, heads):
         """{address: most arrivals} of the region rows that lie in the group"""
@@ -682,7 +777,7 @@ class Paths:
             raise t.Failed(f"{self.elf.where(heads[0])}: a cycle with two entries "
                            f"({', '.join(self.elf.where(h) for h in heads)}) and no region row")
         self.used.update(rows)
-        return {a: self.regions[a][0] for a in rows}
+        return {a: given(self.regions[a][0]) for a in rows}
 
     def collapse(self, entry, succ, own, cost, inner):
         """Replace each region with several entries by one address; the new entry.
@@ -843,7 +938,9 @@ def evaluate(expr, params, what):
         if isinstance(n, ast.Constant) and type(n.value) is int:
             return n.value
         if isinstance(n, ast.Name):
-            return int(t.number(params.get(n.id), f"{what}: parameter {n.id}"))
+            if n.id not in params:
+                raise t.Failed(f"{what}: parameter {n.id} has no value")
+            return int(t.number(params[n.id], f"{what}: parameter {n.id}"))
         if isinstance(n, ast.BinOp) and type(n.op) in ops:
             return ops[type(n.op)](go(n.left), go(n.right))
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and \
@@ -865,22 +962,29 @@ def interference(base, sources, horizon, what):
     while True:
         steps.append(r)
         if r > horizon:
-            raise t.Failed(f"{what}: {r:.0f} cycles pass the horizon of {horizon}")
-        new = base + sum((s["burst"] + math.ceil(r / s["spacing"])) * s["cost"] for s in sources)
+            raise t.Failed(f"{what}: {t.show(math.ceil(r))} cycles pass the horizon of {horizon}")
+        new = base + sum((s["burst"] - -r // s["spacing"]) * s["cost"] for s in sources)
         if new == r:
             return r, steps
         r = new
 
 
-def sources_of(params, segments, load, ids):
-    """The sources of interference; ids has the evidence_id of a parameter."""
+def sources_of(params, segments, failed, load, ids):
+    """The sources of interference; ids has the evidence_id of a parameter.
+
+    A source whose numbers are not all there has a reason under fail. What it delays
+    has to be known, as nothing else says which bounds cannot do without it.
+    """
     out = []
     for name in sorted({k.split(".")[1] for k in params if re.fullmatch(r"irq\.\w+\.\w+", k)}):
-        s = {"name": name, "rows": [], "evidence": {}}
+        s = {"name": name, "rows": [], "evidence": {}, "fail": ""}
+        if f"irq.{name}.delays" not in params:
+            raise t.Invalid(f"params: irq.{name}.delays is missing for {load}")
         for f in ("burst", "spacing", "cost", "delays"):
             v = params.get(f"irq.{name}.{f}")
             if v is None:
-                raise t.Invalid(f"params: irq.{name}.{f} is missing for {load}")
+                s["fail"] = f"params: irq.{name}.{f} has no value"
+                continue
             if ids[f"irq.{name}.{f}"] not in ("", "-"):
                 s["evidence"]["param", f"irq.{name}.{f}"] = "", ids[f"irq.{name}.{f}"]
             if f == "delays":
@@ -888,14 +992,17 @@ def sources_of(params, segments, load, ids):
             elif f == "cost" and v.startswith("@"):
                 s[f] = 0
                 for x in v.split("+"):
-                    if x[1:] not in segments or x[0] != "@":
+                    if x[1:] in failed:
+                        s["fail"] = f"source {name}: {failed[x[1:]]}"
+                    elif x[1:] not in segments or x[0] != "@":
                         raise t.Failed(f"params: irq.{name}.cost names {x}, which has no path")
-                    s[f] += segments[x[1:]].cycles
-                    s["rows"].append(x[1:])
+                    else:
+                        s[f] += segments[x[1:]].cycles
+                        s["rows"].append(x[1:])
             else:
-                s[f] = t.number(v, f"params: irq.{name}.{f}")
-        if s["spacing"] <= 0:
-            raise t.Invalid(f"params: irq.{name}.spacing is not positive")
+                s[f] = t.exact(v, f"params: irq.{name}.{f}")
+                if s[f] < 0 or f == "spacing" and not s[f]:
+                    raise t.Invalid(f"params: irq.{name}.{f} is not positive")
         out.append(s)
     return out
 
@@ -923,6 +1030,8 @@ class Model:
             if r["evidence_id"] not in ("", "-") and not r["name"].startswith("irq."):
                 raise t.Invalid(f"{a.params}: {r['name']}: evidence_id is for a source only")
         self.elfs, self.solvers = {}, {}
+        self.shape = fetch.Shape(a.cache_shape, a.cache_model, a.cache_system) \
+            if a.cache_shape else None
 
     def elf(self, path, sha):
         if path not in self.elfs:
@@ -964,9 +1073,11 @@ class Model:
             seen[one] = r["paths"]
             if r["kind"].startswith("within:"):
                 shared[at] = e.address(r["kind"].partition(":")[2])
-            kinds.get(r["kind"], bounds)[at] = (
-                evaluate(r["bound"], params, f"loops: {r['address']}"), r["status"],
-                r["evidence_id"])
+            try:
+                n = evaluate(r["bound"], params, f"loops: {r['address']}")
+            except t.Failed as x:
+                n = Unset(x)
+            kinds.get(r["kind"], bounds)[at] = n, r["status"], r["evidence_id"]
         for r in mine(self.excluded):
             if r["paths"] != "-" and path not in r["paths"].split(","):
                 continue
@@ -993,28 +1104,71 @@ class Model:
         s.evidence.update({("cut", a): c[1:] for a, c in cuts.items()})
         s.evidence.update({("to", e.address(r["address"])): ("", r["evidence_id"])
                            for r in mine(self.indirect)})
+        if self.shape:
+            s.fetch = fetch.Fetch(e, self.shape, targets)
         self.solvers[key] = s
         return s
+
+    def run(self, r, load, root, scoped=False):
+        """(the search, its result) of a row, with rule `resident` of fetch.py or not."""
+        path = os.path.join(root, r["elf"])
+        s = self.solver(self.elf(path, r["sha256"]), load, r["path"])
+        s.forget()
+        goal, entry = r["exit"], s.elf.address(r["entry"])
+        if goal not in ("ret", "sret"):
+            s.charge_goal = goal.startswith("after:")
+            goal = s.elf.address(goal.removeprefix("after:"))
+        if s.fetch:
+            if s.fetch.enter(entry):
+                s.weights = {}
+            s.fetch.resident = frozenset()
+        s.scoped = scoped
+        reload = self.shape.reload() if self.shape else collections.Counter()
+        if reload != s.reload:
+            s.reload, s.weights = reload, {}
+        got = s.longest(entry, goal)
+        if got is None:
+            raise t.Failed(f"{r['path']} {r['segment']}: {r['exit']} is not reached "
+                           f"from {r['entry']}")
+        return s, got, s.feet.get((entry, goal), ())
+
+    def footprints(self, rows, load, root):
+        """Find what each call of these rows can fetch, which does not depend on a cost.
+
+        Shape.most becomes the most lines that a cut in one of them can cost. Returns
+        {number of a row that has no cost: why}.
+        """
+        out = {}
+        if not (self.shape and self.shape.resident):
+            return out
+        for k, r in enumerate(rows):
+            if ":" not in r["entry"]:
+                try:
+                    s, _, lines = self.run(r, load, root)
+                except t.Failed as e:
+                    out[k] = e
+                    continue
+                self.shape.most = max(self.shape.most, s.fetch.most(lines))
+        return out
 
     def segment(self, r, load, root):
         """(cost, {row it depends on: (status, evidence_id)}, hash)"""
         if r["entry"].startswith("calib:"):
             c = r["entry"][6:]
             return Cost(self.costs.get(c), collections.Counter({c: 1})), {}, None
-        path = os.path.join(root, r["elf"])
-        s = self.solver(self.elf(path, r["sha256"]), load, r["path"])
-        s.forget()
-        goal = r["exit"]
-        if goal not in ("ret", "sret"):
-            s.charge_goal = goal.startswith("after:")
-            goal = s.elf.address(goal.removeprefix("after:"))
-        got = s.longest(s.elf.address(r["entry"]), goal)
-        if got is None:
-            raise t.Failed(f"{r['path']} {r['segment']}: {r['exit']} is not reached "
-                           f"from {r['entry']}")
+        s, got, _ = self.run(r, load, root, bool(self.shape and self.shape.resident))
+        rows = self.rows_of(s)
+        if self.shape:
+            rows.update({("fetch", k): ("", i) for k, i in self.shape.evidence.items()})
+        return got, rows, r["sha256"]
+
+    def rows_of(self, s):
         rows = [("turns", a) for a in s.used] + [("count", a) for a in s.used_counts] + \
             [("cut", a) for a in s.used_cuts] + [("to", a) for a in s.used_targets]
-        return got, {(s.elf.name, *k): s.evidence[k] for k in rows}, r["sha256"]
+        return {(s.elf.name, *k): s.evidence[k] for k in rows}
+
+    def events(self, n):
+        return Cost(sum(self.costs.get(k) * x for k, x in n.items()), collections.Counter(n))
 
 
 def unlisted_windows(m, rows, root):
@@ -1037,75 +1191,143 @@ def unlisted_windows(m, rows, root):
     return n
 
 
+def brief(reasons):
+    """A few of the reasons, on one line."""
+    each = list(dict.fromkeys(reasons))
+    return "; ".join(each[:3]) + (f"; and {len(each) - 3} more" if len(each) > 3 else "")
+
+
+def price(m, rows, load, root):
+    """(found, gaps, failed, cuts) of the rows of a load.
+
+    The first three go by (path, endpoint, lock class): found has {segment: (cost,
+    evidence, hash)}, the others have reasons. cuts is what a cut costs, in a hold or not.
+    """
+    found, gaps, failed = {}, collections.defaultdict(list), collections.defaultdict(list)
+    cuts = {}
+    if m.shape:
+        m.shape.most = 0
+    # A cut in a hold is a machine-mode trap and hits a hold; elsewhere it hits any row.
+    for holds in (True, False):
+        group = [r for r in rows if (r["endpoint"] == "irqoff") == holds]
+        broken = m.footprints(group, load, root)
+        for k, r in enumerate(group):
+            key = r["path"], r["endpoint"], r["lock_class"]
+            segs = found.setdefault(key, {})
+            if r["entry"].startswith("open:"):
+                gaps[key].append(f"{r['segment']}: {r['entry'][5:]}")
+                continue
+            try:
+                if k in broken:
+                    raise broken[k]
+                if r["entry"] == LONGEST:
+                    got = longest_hold(found, gaps, failed, gaps[key])
+                else:
+                    got = m.segment(r, load, root)
+            except t.Failed as e:
+                failed[key].append(f"{r['path']} {r['segment']}: {e}")
+                continue
+            if r["segment"] not in segs or segs[r["segment"]][0].cycles < got[0].cycles:
+                segs[r["segment"]] = got
+        cuts[holds] = m.shape.reload() if m.shape else collections.Counter()
+    return found, gaps, failed, cuts
+
+
+def longest_hold(found, gaps, failed, missing):
+    """W_off: the dearest row of endpoint irqoff. What no row bounds goes to missing."""
+    holds = [x for k, segs in found.items() if k[1] == "irqoff" for x in segs.values()]
+    open_ = sum(len(v) for g in (gaps, failed) for k, v in g.items() if k[1] == "irqoff")
+    if open_:
+        missing.append(f"W_off: {open_} interrupts-off windows have no bound")
+    if not holds:
+        raise t.Failed("no interrupts-off window has a cost")
+    return max(holds, key=lambda x: x[0].cycles)
+
+
 def bounds(a):
     base, plus_i, _ = a.config.partition("+i")
     build = "+i" if plus_i else "plain"
     rows = [r for r in t.read(a.paths, (
         "config", "build", "path", "segment", "endpoint", "lock_class", "entry", "exit",
-        "elf", "sha256", "load", "irq")) if r["config"] == base and r["build"] == build]
+        "elf", "sha256", "load", "irq"), ("lock_number",))
+        if r["config"] == base and r["build"] == build]
     if not rows:
         raise t.Invalid(f"{a.paths} has no path of {a.config}")
+    numbers = {}
     for r in rows:
         if r["endpoint"] not in ENDPOINTS + ("rt", "irqoff", "source"):
             raise t.Invalid(f"{a.paths}: endpoint {r['endpoint']}")
         if (r["endpoint"] == "irqoff") != (r["lock_class"] != "-"):
             raise t.Invalid(f"{a.paths}: {r['segment']}: lock_class goes with endpoint irqoff")
+        if numbers.setdefault(r["lock_class"], r["lock_number"]) != r["lock_number"]:
+            raise t.Invalid(f"{a.paths}: lock class {r['lock_class']} has two numbers")
     m, root = Model(a), os.path.dirname(os.path.abspath(a.paths))
     loads = list(dict.fromkeys(x for r in rows for x in r["load"].split(",")))
     out, trail, bad = [], [], []
     unlisted = unlisted_windows(m, rows, root)
     for load in loads:
-        # (path, endpoint, lock class) -> segment -> (cost, evidence, hash)
-        found, named = {}, {}
-        rests = {}
-        gaps = collections.Counter()  # the same key -> rows that are open
+        found, gaps, failed, cuts = price(
+            m, [r for r in rows if load in r["load"].split(",")], load, root)
+        for key in found:
+            if key[1] == "irqoff" and unlisted:
+                gaps[key] += [f"{unlisted} windows of the kernel have no row"] * unlisted
+        if unlisted:  # so the longest of them is not known either
+            for r in rows:
+                if r["entry"] == LONGEST:
+                    gaps[r["path"], r["endpoint"], r["lock_class"]].append(
+                        f"W_off: {unlisted} windows of the kernel have no row")
+        hashes = collections.defaultdict(set)  # also of what is open or has no cost
         for r in rows:
-            if load not in r["load"].split(","):
-                continue
-            key = r["path"], r["endpoint"], r["lock_class"]
-            if r["entry"].startswith("open:"):
-                gaps[key] += 1
-                found.setdefault(key, {})
-                continue
-            try:
-                got = m.segment(r, load, root)
-            except t.Failed as e:
-                bad.append(f"{load} {r['path']} {r['segment']}: {e}")
-                continue
-            segs = found.setdefault(key, {})
-            if r["segment"] not in segs or segs[r["segment"]][0].cycles < got[0].cycles:
-                segs[r["segment"]] = got
-            named[r["segment"]] = largest((named.get(r["segment"]), got[0]))
-            rests.setdefault(r["segment"], {}).update(got[1])
-        if bad:
-            continue
+            if load in r["load"].split(",") and r["sha256"] != "-":
+                hashes[r["path"], r["endpoint"], r["lock_class"]].add(r["sha256"])
+        named, rests, lost = {}, {}, {}
+        for key, segs in found.items():
+            for s, (c, evidence, _) in segs.items():
+                named[s] = largest((named.get(s), c))
+                rests.setdefault(s, {}).update(evidence)
+        for why in failed.values():
+            lost.update({x.partition(":")[0].split()[1]: x for x in why})
         params = m.of_load(load)
-        horizon = t.number(params.get("horizon"), f"params: horizon for {load}")
-        sources = sources_of(params, named, load, m.of_load(load, "evidence_id"))
+        horizon = t.exact(params.get("horizon"), f"params: horizon for {load}")
+        sources = sources_of(params, named, lost, load, m.of_load(load, "evidence_id"))
         for (path, end, lock), segs in found.items():
             if end == "source":
                 continue
-            segs, missing = dict(segs), gaps[path, end, lock]
-            if end == "irqoff":
-                missing += unlisted
-            if end in ENDPOINTS:  # what comes before belongs to it, too
-                for e in ENDPOINTS[:ENDPOINTS.index(end)]:
-                    if (path, e, "-") not in found:
-                        raise t.Invalid(f"{a.paths}: {path} has {end} and no {e}")
-                    missing += gaps[path, e, "-"]
-                    for s, got in found[path, e, "-"].items():
-                        if s in segs:
-                            raise t.Invalid(f"{a.paths}: {path} has segment {s} twice")
-                        segs[s] = got
+            before = ENDPOINTS[:ENDPOINTS.index(end)] if end in ENDPOINTS else ()
+            segs, keys = dict(segs), [(path, e, "-") for e in before] + [(path, end, lock)]
+            for e, key in zip(before, keys, strict=False):  # it belongs to this one, too
+                if key not in found:
+                    raise t.Invalid(f"{a.paths}: {path} has {end} and no {e}")
+                for s, got in found[key].items():
+                    if s in segs:
+                        raise t.Invalid(f"{a.paths}: {path} has segment {s} twice")
+                    segs[s] = got
+            missing = [x for k in keys for x in gaps.get(k, ())]
+            why = [x for k in keys for x in failed.get(k, ())]
+            mine = [s for s in sources if end in s["delays"] or f"{path}:{end}" in s["delays"]]
+            why += [s["fail"] for s in mine if s["fail"]]
+            row = dict(config=base, build=build, profile="bounded", load=load, path=path,
+                       lock_class=lock, lock_number=numbers[lock], unit="cycle",
+                       open=len(missing), model=m.shape.name if m.shape else "pessimistic",
+                       elf_sha256=",".join(sorted(set().union(*(hashes[k] for k in keys)))) or "-")
+            what = f"{load} {path} {end}" + (f" {lock}" if lock != "-" else "")
             total = ZERO
             for c, _, _ in segs.values():
                 total = plus(total, c)
-            mine = [s for s in sources if end in s["delays"] or f"{path}:{end}" in s["delays"]]
-            what = f"{load} {path} {end}"
-            try:
-                r, steps = interference(total.cycles, mine, horizon, what)
-            except t.Failed as e:
-                bad.append(str(e))
+            r = None
+            if not why:
+                try:
+                    # A timer set before may come, and the measured interrupt is a cut, too.
+                    cut = m.events(cuts[end == "irqoff"])
+                    total = plus(plus(total, m.events({"mtrap": 1})), cut, 2)
+                    r, steps = interference(total.cycles, [
+                        {**s, "cost": s["cost"] + cut.cycles} for s in mine], horizon, what)
+                except t.Failed as e:
+                    why = [str(e)]
+            if why:
+                bad.append(f"{what}: {brief(why)}")
+                out.append(dict(row, endpoint=end + NONE, bound="NA", interference="NA",
+                                reason=" ".join(brief(why).split())))
                 continue
             end += PART if missing else ""
             trail += [dict(config=base, build=build, load=load, path=path, endpoint=end,
@@ -1121,30 +1343,32 @@ def bounds(a):
             kinds = collections.Counter(x for x, _ in evidence.values())
             ids = collections.Counter(i for _, x in evidence.values() for i in x.split(","))
             out.append(dict(
-                config=base, build=build, profile="bounded", load=load, path=path,
-                endpoint=end, lock_class=lock, unit="cycle", bound=r,
-                interference=r - total.cycles,
-                elf_sha256=",".join(sorted({h for _, _, h in segs.values() if h})) or "-",
+                row, endpoint=end, bound=math.ceil(r), interference=r - total.cycles,
                 terms=";".join(f"{s}={t.show(c.cycles)}" for s, (c, _, _) in segs.items()),
                 counts=";".join(f"{k}={n}" for k, n in sorted(total.counts.items())),
                 proven=kinds["Proven"], checked=kinds["Checked (bounded)"],
                 asserted=kinds["Asserted"],
                 assumptions=",".join(f"{x}={n}" for x, n in sorted(ids.items())) or "-",
-                open=missing,
+                reason=brief(" ".join(x.split()) for x in missing) or "-",
                 block_costs=",".join(sorted(k for k in total.counts if m.costs.has(k) and
                                             m.costs.rows[k]["sample"] == "block")) or "-"))
-    if bad:
-        raise t.Failed("; ".join(bad))
     t.write(a.out, OUT, out)
     if a.interference:
         t.write(a.interference, ("config", "build", "load", "path", "endpoint", "lock_class",
                                  "step", "cycles"), trail)
+    if m.shape:
+        for x in m.shape.lost:
+            print(f"ipath: {x}")
+    if bad:
+        whole = sum(not r["endpoint"].endswith((PART, NONE)) for r in out)
+        raise t.Failed(f"{len(bad)} without a cost, {whole} bounds and "
+                       f"{len(out) - whole - len(bad)} parts are in {a.out}: " + "; ".join(bad))
     return out
 
 
 # Costs that make the parts of a sum visible in its digits.
 TEST_COSTS = {"alu": 1, "load": 1, "store": 1, "branch": 1, "mul": 1, "miss": 100, "wb": 10,
-              "walk": 10000}
+              "walk": 10000, "mtrap": 0}
 
 
 # (fixture, exit, rows of the tables, what it is refused with or its counts). The
@@ -1254,6 +1478,7 @@ def self_test():
                     [dict(row, address=x[1], excluded=x[2], paths=x[3] if len(x) > 3 else "-")
                      for x in rows if x[0] == "excluded"])
             a = argparse.Namespace(config="R0", cache=None, sites=None, interference=None,
+                                   cache_shape=None, cache_model=None, cache_system="R0",
                                    out=f"{tmp}/out", **{k: f"{tmp}/{k}" for k in (
                                        "costs", "params", "indirect", "paths", "loops",
                                        "excluded")})
@@ -1285,14 +1510,17 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--self-test", action="store_true")
     need = ("config", "paths", "loops", "params", "costs", "indirect", "out")
-    for x in need + ("cache", "sites", "interference", "excluded"):
+    for x in need + ("cache", "sites", "interference", "excluded", "cache-shape", "cache-model"):
         ap.add_argument(f"--{x}")
+    ap.add_argument("--cache-system", default="R0", help="whose lines of --cache-shape count")
     a = ap.parse_args()
     if a.self_test:
         return self_test()
     for x in need:
         if getattr(a, x) is None:
             ap.error(f"--{x} is required")
+    if (a.cache_shape is None) != (a.cache_model is None):
+        ap.error("--cache-shape and --cache-model go together")
     got = bounds(a)
     part = sum(r["endpoint"].endswith(PART) for r in got)
     print(f"ipath: {len(got) - part} bounds, {part} parts that are no bound")

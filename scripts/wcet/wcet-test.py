@@ -6,7 +6,9 @@
 """Test calibrate.py, ipath.py, predict.py and validate.py on made-up numbers.
 
 Every expected figure is worked out by hand in the comment beside it. Needs a
-RISC-V GCC (CROSS_COMPILE). Nothing here says anything about the board.
+RISC-V GCC (CROSS_COMPILE). Nothing here says anything about the board: all costs, cache
+shapes and properties are made up. The names of metrics, tests and lock classes are those
+of metrics.tsv, lock.h and the tables in docs/wcet.
 """
 
 import base64
@@ -15,13 +17,21 @@ import csv
 import hashlib
 import importlib.util
 import os
+import random
+import re
 import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+from fractions import Fraction
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, HERE)
+import fetch as fetch_rules
+import tables as t
+
 CC = os.environ.get("CROSS_COMPILE", "riscv-none-elf-") + "gcc"
 tmp = tempfile.mkdtemp()
 failed = 0
@@ -96,6 +106,10 @@ def calibrate():
        ["0", "49", "98", "99", "increment", "load"], out)
     ck("calibrate: a class that is wanted and missing: exit 1",
        run(*go, "--classes", "sbi")[0] == 1)
+    logs({"load": ("kind=total includes=- base=- sample=block per=3", 20, lambda i: 21)})
+    rc, out = run(*go)
+    ck("calibrate: a maximum that is no decimal is rounded up",  # 1 / 3
+       rc == 0 and get("calib.tsv")[0]["max"] == "0.333334", out)
     logs(good, lost=1)
     rc, out = run(*go)
     ck("calibrate: 99,998 valid samples: exit 1", rc == 1 and "99998" in out, out)
@@ -112,7 +126,7 @@ def calibrate():
 # ---- ipath.py
 
 SRC = """
-    .globl start, outer, inner, callee, part, twice, again, table, odd, mid, panic, stop, held, held2
+    .globl start, outer, inner, callee, part, twice, again, table, odd, mid, panic, stop, held, held2, timer, dev
 start:                      # nested loops: 3 turns of 4 turns
     li      a0, 4
 outer:
@@ -176,10 +190,26 @@ stop:
     csrr    a0, sepc
     csrr    a1, scause
     sret
+clock:
+    csrr    a0, time
+    ret
+timer:                      # an SBI call
+    ecall
+    ret
+dev:
+    lw      a0, 0(a0)
+    ret
+"""
+USER = """
+    .globl start
+start:                      # no sret here, so the ecall is a program's
+    ecall
+    ret
 """
 COSTS = {"alu": 1, "load": 1000, "store": 1000, "branch": 10, "mul": 100, "div": 10 ** 6,
-         "csr": 7, "csr:sepc": 5, "sret": 3, "miss": 0, "wb": 0, "walk": 0, "hw": 40}
-PATHS = ("config build path segment endpoint lock_class entry exit elf sha256 load irq symbol")
+         "csr": 7, "csr:sepc": 5, "sret": 3, "miss": 0, "wb": 0, "walk": 0, "hw": 40, "mtrap": 0}
+PATHS = ("config build path segment endpoint lock_class entry exit elf sha256 load irq symbol lock_number")
+LOCK = {"3": "TURNSTILE_OWNER", "4": "SCHED"}  # enum lock_class
 
 
 def ipath():
@@ -198,11 +228,19 @@ def ipath():
         put("costs", "class max cost_kind includes base_class sample",
             *[(c, v, "total", "-", "-", "single") for c, v in {**COSTS, **kw}.items()
               if c != leave])
+    with open(f"{tmp}/u.S", "w") as f:
+        f.write(USER)
+    subprocess.run([CC, "-march=rv64gc", "-mabi=lp64d", "-nostdlib", "-static",
+                    "-Wl,-Ttext=0x10000,-e,start,--no-relax", "-o", f"{tmp}/u.elf", f"{tmp}/u.S"],
+                   check=True)
+    with open(f"{tmp}/u.elf", "rb") as f:
+        usha = hashlib.sha256(f.read()).hexdigest()
     loops = [("x.elf", "outer", "n - 1", "x.S", "-", "A1", "Asserted"),
              ("x.elf", "inner", "n", "x.S", "x.c", "P1", "Proven")]
 
     def tables(*paths, params=(), loop=loops, indirect=(), sites=(), cache=(), ids=()):
-        put("paths", PATHS, *[("R0", "+i") + p + ("-",) * (11 - len(p)) for p in paths])
+        put("paths", PATHS, *[("R0", "+i") + p[:3] + (LOCK.get(p[3], p[3]),) + p[4:] +
+                              ("-",) * (11 - len(p)) + (p[3],) for p in paths])
         put("loops", "elf address bound source evidence_file evidence_id status", *loop)
         rows = ("*", "horizon", 100000), ("*", "n", 1), ("L0", "n", 4), *params
         put("params", "load name value" + " evidence_id" * bool(ids),
@@ -211,15 +249,16 @@ def ipath():
         put("sites", "elf address class", *sites)
         put("cache", "elf address access drops argument", *cache)
 
-    def go():
+    def go(*more):
         rc, out = run("ipath.py", "--config", "R0+i", "--out", "bounds-R0.tsv", "--interference",
-                      "steps", *[x for n in ("paths", "loops", "params", "costs", "indirect",
+                      "steps", *more, *[x for n in ("paths", "loops", "params", "costs", "indirect",
                                              "sites", "cache") for x in (f"--{n}", n)])
-        return rc, out, get("bounds-R0.tsv") if rc == 0 else []
+        return rc, out, get("bounds-R0.tsv") if rc < 2 else []
 
-    def one(entry, leave="ret", **kw):
-        tables(("p", "s", "rt", "-", entry, leave, "x.elf", kw.pop("sha", sha), "L0", "off"), **kw)
-        return go()
+    def one(entry, leave="ret", elf="x.elf", more=(), **kw):
+        tables(("p", "s", "rt", "-", entry, leave, elf,
+                kw.pop("sha", usha if elf == "u.elf" else sha), "L0", "off"), **kw)
+        return go(*more)
     costs()
     rc, out, b = one("start")
     # inner: 4 * 11 + 11 = 55; an outer turn: 1 + 55 + 11 = 67; 1 + 4 * 67 + 10.
@@ -261,7 +300,7 @@ def ipath():
     ck("ipath: a missing cost class: exit 1", rc == 1 and "class mul" in out, out)
     costs()
     rc, out, _ = one("start", loop=[loops[0], loops[1][:2] + ("m",) + loops[1][3:]])
-    ck("ipath: a bound over an unknown parameter: exit 2", rc == 2, out)
+    ck("ipath: a bound over an unknown parameter: exit 1", rc == 1 and "parameter m" in out, out)
 
     irq = [("*", "irq.tick.burst", 1), ("*", "irq.tick.spacing", 200),
            ("*", "irq.tick.cost", "@tick"), ("*", "irq.tick.delays", "ist:service,ist:wake")]
@@ -272,11 +311,11 @@ def ipath():
             ("ist", "C_claim", "service", "-", "stop", "sret") + part,
             ("ist", "C_ready", "wake", "-", "leaf", "ret") + part,
             ("tick", "tick", "source", "-", "leaf", "ret") + part,
-            ("ist", "hold", "irqoff", "3", "held", "held_end") + part,
-            ("ist", "hold", "irqoff", "4", "held2", "held2_end") + part]
+            ("irqoff", "hold", "irqoff", "3", "held", "held_end") + part,
+            ("irqoff", "hold", "irqoff", "4", "held2", "held2_end") + part]
     tables(*rows, params=irq)
     rc, out, b = go()
-    got = {x["endpoint"]: x["bound"] for x in b if x["lock_class"] != "4"}
+    got = {x["endpoint"]: x["bound"] for x in b if x["lock_class"] != "SCHED"}
     # trap 40 + 230. service 285: +(1+2)*12 = 321, still 2 periods. wake 297: +36 = 333.
     ck("ipath: alternatives, sums, and interference at its fixed point",
        got == {"trap": "270", "service": "321", "wake": "333", "irqoff": "14"}, (out, b))
@@ -311,24 +350,227 @@ def ipath():
     for name, use, want in (
             ("a window that no row names", rows[:-1], {"3": "irqoff-part"}),
             ("an open window", rows[:-1] + [
-                ("ist", "hold", "irqoff", "4", "open:why", "-", "x.elf", sha, "L0", "off", "held2")],
+                ("irqoff", "hold", "irqoff", "4", "open:why", "-", "x.elf", sha, "L0", "off", "held2")],
              {"3": "irqoff", "4": "irqoff-part"}),
             ("an open window beside one that is analyzed", rows + [
-                ("ist", "hold", "irqoff", "4", "open:why", "-", "x.elf", sha, "L0", "off", "held2")],
+                ("irqoff", "hold", "irqoff", "4", "open:why", "-", "x.elf", sha, "L0", "off", "held2")],
              {"3": "irqoff", "4": "irqoff-part"})):
         tables(*use, params=irq)
         rc, out, b = go()
         ck(f"ipath: {name}: a part, no bound", rc == 0 and {
-            x["lock_class"]: x["endpoint"] for x in b if x["lock_class"] != "-"} == want, (out, b))
+            x["lock_number"]: x["endpoint"] for x in b if x["lock_class"] != "-"} == want, (out, b))
     tables(*rows[:3], ("ist", "W_x", "service", "-", "open:why", "-") + part, *rows[3:], params=irq)
     rc, out, b = go()
     ck("ipath: what is open stays open in the later endpoints", rc == 0 and [
         x["endpoint"] for x in b if x["lock_class"] == "-"] == [
             "trap", "service-part", "wake-part"], (out, b))
     tables(*rows, params=irq[:1] + [("*", "irq.tick.spacing", 12)] + irq[2:])
-    rc, out, _ = go()
+    rc, out, b = go()
     ck("ipath: a source that never lets go: exit 1", rc == 1 and "horizon" in out, out)
+    ck("ipath: and what it does not delay keeps its bound", {
+        x["endpoint"]: x["bound"] for x in b if x["lock_class"] in ("-", LOCK["3"])} == {
+            "trap": "270", "service-none": "NA", "wake-none": "NA", "irqoff": "14"}, b)
+
+    # ---- machine mode, devices, rounding
+    costs(sbi=7, mtrap=13, ecall=50)
+    rc, out, b = one("timer")  # 7 + 13 for the timer that it sets, 10, 13 for one set before
+    ck("ipath: an SBI call, and the timer interrupts of machine mode",
+       rc == 0 and b[0]["bound"] == "43", (out, b))
+    rc, out, b = one("start", elf="u.elf")
+    ck("ipath: an ecall of a program is no SBI call",  # 50 + 10 + 13
+       rc == 0 and b[0]["bound"] == "73" and "sbi" not in b[0]["counts"], (out, b))
+    costs(sbi=7)
+    rc, out, b = one("start", elf="u.elf")
+    ck("ipath: nor is it priced as one when ecall has no cost", rc == 1 and "class ecall" in out and
+       (b[0]["endpoint"], b[0]["bound"]) == ("rt-none", "NA"), (out, b))
+    site = [("x.elf", "dev", "mmio:plic-claim")]
+    heavy = {"miss": 100, "wb": 30, "walk": 200}
+    for name, kw, want in (  # the fetches: 2 * 300; the load's walk: 200; the return: 10
+            ("its own class", {"mmio:plic-claim": 500, "mmio": 600}, "1310"),
+            ("class mmio for one without", {"mmio": 600}, "1410")):
+        costs(**heavy, **kw)
+        rc, out, b = one("dev", sites=site)
+        ck(f"ipath: a device access: {name}, no miss, a walk", rc == 0 and b[0]["bound"] == want,
+           (out, b))
+    costs(**heavy)
+    rc, out, b = one("dev", sites=site)
+    ck("ipath: a device access is never priced as a load", rc == 1 and "mmio" in out and
+       b[0]["bound"] == "NA", (out, b))
+    for hw, want in (("0.000001", "12"), (22526135, "22526146")):  # 1 + hw + 10
+        costs(hw=hw)
+        rc, out, b = one("leaf", sites=[("x.elf", "part", "hw")],
+                         params=[("L0", "horizon", 10 ** 9)])
+        ck(f"ipath: a bound is never below the sum: {want}", rc == 0 and b[0]["bound"] == want,
+           (out, b))
+    for bad in ("nan", "inf", "-1", "1/3"):
+        costs(hw=bad)
+        rc, out, _ = one("leaf", sites=[("x.elf", "part", "hw")])
+        ck(f"ipath: a cost of {bad}: refused", rc != 0, out)
+    costs()
+
+    # ---- W_off from the windows, and a parameter that only one of them needs
+    w = [rows[0], ("ist", "W_off", "trap", "-", "longest:irqoff", "-", "-", "-", "L0", "off"),
+         *rows[3:5]] + rows[6:]
+    tables(*w)
+    rc, out, b = go()
+    # 40 + 15, the longer window: csrrci 7 + nop 1 + csrrsi 7
+    ck("ipath: W_off is the longest window", rc == 0 and [
+        x["bound"] for x in b if x["endpoint"] == "trap"] == ["55"], (out, b))
+    tables(*w[:-1], ("irqoff", "hold", "irqoff", "4", "open:why", "-", "x.elf", sha, "L0", "off",
+                     "held2"))
+    rc, out, b = go()
+    ck("ipath: with one window open it is a part", rc == 0 and [
+        x["endpoint"] for x in b if x["path"] == "ist" and x["lock_class"] == "-"] == [
+            "trap-part", "service-part", "wake-part"], (out, b))
+    shutil.copy(f"{tmp}/bounds-R0.tsv", f"{tmp}/open.tsv")
+    pa = ("irqoff", "more", "irqoff", "4", "start", "ret") + part
+    free = ("M4", "all", "rt", "-", "leaf", "ret") + part
+    tables(*w, pa, free, loop=[loops[0], loops[1][:2] + ("pa_blocks",) + loops[1][3:]])
+    rc, out, b = go()
+    got = {(x["path"], x["endpoint"], x["lock_number"]): x for x in b}
+    ck("ipath: without pa_blocks only what needs it has no bound", rc == 1 and {
+        k: x["bound"] for k, x in got.items() if k[1] in ("irqoff", "irqoff-none", "rt")} == {
+            ("irqoff", "irqoff", "3"): "14", ("irqoff", "irqoff-none", "4"): "NA",
+            ("M4", "rt", "-"): "12"} and ("ist", "trap-part", "-") in got and
+       "pa_blocks" in got["irqoff", "irqoff-none", "4"]["reason"], (out, b))
+    shutil.copy(f"{tmp}/bounds-R0.tsv", f"{tmp}/partial.tsv")
+    cache(one, costs)
     return sha
+
+
+# ---- the fetch model
+
+MODEL = {"icache_isolated": "yes", "icache_replacement": "fifo", "fetch_ahead_lines": "1",
+         "fetch_stray_lines": "0", "itlb_keeps_page": "yes", "icache_blocking": "yes",
+         "time_untrapped": "yes"}
+
+
+def shape_of(sets=256, ways=2, line=64, leave=(), plain=(), **kw):
+    """Write a shape and a model; without the properties `leave`, without evidence for `plain`."""
+    size = sets * ways * line if isinstance(sets, int) else "unknown"
+    with open(f"{tmp}/shape", "w") as f:
+        f.write(f"line_bytes={line}\nR0.icache_sets={sets}\nR0.icache_ways={ways}\n"
+                f"R0.icache_size={size}\n")
+    put("model", "property value evidence_id source",
+        *[(k, v, "-" if v == "unknown" or k in plain else "T", "made up")
+          for k, v in {**MODEL, **kw}.items() if k not in leave])
+    return "--cache-shape", "shape", "--cache-model", "model"
+
+
+def refill(rng, ways, lines, order, cuts, stray, lru):
+    """Misses of a run over `lines` of one set, from any state, with cuts and stray fills."""
+    held = rng.sample([*lines, "a", "b", "c", "d"], ways)
+    misses = 0
+
+    def use(x):
+        nonlocal misses
+        if x in held:
+            if lru:
+                held.append(held.pop(held.index(x)))
+            return
+        misses += 1
+        held.pop(0)
+        held.append(x)
+    for n, x in enumerate(order):
+        if n in cuts:
+            held[:] = rng.sample([*lines, "e", "f", "g", "h"], ways)
+        for _ in range(stray.count(n)):
+            use(f"stray{rng.random()}")
+        use(x)
+    return misses
+
+
+def cache(one, costs):
+    rng, worst, over = random.Random(1), {}, 0
+    for n in range(60000):
+        ways, lru = rng.choice((1, 2, 4)), n % 2
+        lines = [f"l{k}" for k in range(rng.randint(1, ways))]
+        order = [rng.choice(lines) for _ in range(rng.randint(1, 30))]
+        cuts = rng.sample(range(30), rng.choice((0, 0, 1, 2)))
+        stray = [rng.randrange(len(order)) for _ in range(rng.choice((0, 0, 1, 2)))]
+        got = refill(rng, ways, lines, order, cuts, stray, lru)
+        limit = len(lines) * (1 + len(cuts)) + len(stray) * (1 + ways)
+        over += got > limit
+        worst[bool(cuts), bool(stray)] = max(worst.get((bool(cuts), bool(stray)), 0), got / limit)
+    ck("fetch: a set that fits misses no more often than charged, in 60,000 random runs",
+       not over and worst[False, False] == worst[True, False] == 1, (over, worst))
+    got = refill(random.Random(1), 2, ["a1", "a2", "a3"], ["a1", "a2", "a3"] * 9, (), (), 0)
+    ck("fetch: one line too many, and every access can miss", got > 3, got)
+
+    # start is 7 instructions in one line of 64 bytes, and a wrong path gets one line on.
+    costs(miss=100)
+    rc, out, b = one("start", more=shape_of())
+    # 279, both lines once, and twice (a timer, the measured interrupt) both and 2 more
+    ck("fetch: resident lines miss once, and once more for each cut", rc == 0 and
+       (b[0]["bound"], b[0]["model"]) == ("1279", "lines+resident+pages") and
+       "T=7" in b[0]["assumptions"], (out, b))
+    fine = int(b[0]["bound"])
+    # Both lines in the only way of the only set. Of 4 turns of 5: entry 1, heads 4 + 20, after
+    # the inner branch 4, after the outer 1; wrong paths 2 lines each: 20 + 4 + 1 branches. A fill
+    # that can come late evicts the line in use, which is a second miss.
+    for times, late in ((1, "yes"), (2, "unknown")):
+        rc, out, b = one("start", more=shape_of(sets=1, ways=1, icache_blocking=late))
+        ck(f"fetch: a set with too many lines has rule `lines` only, blocking {late}", rc == 0 and
+           b[0]["bound"] == str(279 + 100 * (30 + times * 50 + 2 * (1 + 2))), (out, b))
+    rc, out, b = one("start")
+    plain = b[0]["bound"]  # every one of 1 + 4 + 20 + 20 + 4 + 4 + 1 fetches
+    ck("fetch: without the options every fetch misses", plain == str(279 + 5400) and
+       b[0]["model"] == "pessimistic" and fine < int(plain), b)
+    for name, kw in {"isolation": dict(icache_isolated="unknown", itlb_keeps_page="unknown"),
+                     "the wrong paths": dict(fetch_ahead_lines="unknown"),
+                     "stray fetches, by leaving them out": dict(leave=("fetch_stray_lines",)),
+                     "the line": dict(line="unknown", sets="unknown")}.items():
+        rc, out, b = one("start", more=shape_of(**kw))
+        ck(f"fetch: nothing known of {name}: the pessimistic bound", rc == 0 and
+           (b[0]["bound"], b[0]["model"]) == (plain, "pessimistic") and "is not used" in out,
+           (out, b))
+    for name, kw in {"replacement": dict(icache_replacement="unknown"),
+                     "the sets": dict(sets="unknown")}.items():
+        rc, out, b = one("start", more=shape_of(**kw))
+        ck(f"fetch: nothing known of {name}: no line is resident", rc == 0 and
+           b[0]["model"] == "lines+pages" and int(b[0]["bound"]) > fine, (out, b))
+    got = [one("clock", more=shape_of(time_untrapped=x)) for x in ("yes", "unknown")]
+    # the whole function is in one line, and a wrong return path may get the next: a cut is 2 + 2
+    ck("fetch: a read of time is a cut unless it is known not to trap", [x[0] for x in got] ==
+       [0, 0] and int(got[1][2][0]["bound"]) - int(got[0][2][0]["bound"]) == 400 and
+       "counts as a trap" in got[1][1] and "counts as a trap" not in got[0][1], got)
+    rc, out, b = one("start", more=shape_of(fetch_stray_lines="2"))
+    ck("fetch: stray lines cost more", rc == 0 and  # one return: 2 * (1 + 2 ways)
+       int(b[0]["bound"]) == fine + 600, (out, b))
+    for name, kw in {"random replacement": dict(icache_replacement="random"),
+                     "a value without evidence": dict(plain=("icache_isolated",)),
+                     "an unknown property": dict(magic="yes"),
+                     "a negative count": dict(fetch_ahead_lines="-1"),
+                     "a line of 48 bytes": dict(line=48),
+                     "3 ways": dict(ways=3)}.items():
+        rc, out, _ = one("start", more=shape_of(**kw))
+        ck(f"fetch: {name}: exit 2", rc == 2, out)
+    ck("fetch: a shape without a model: exit 2", one("start", more=shape_of()[:2])[0] == 2)
+    costs(walk=100)
+    # The 25 visits of the three labels, where a call could come in from another page, and 2 a cut.
+    rc, out, b = one("start", more=shape_of())
+    ck("fetch: no walk within a page", rc == 0 and b[0]["bound"] == str(279 + 100 * (25 + 4)),
+       (out, b))
+
+    # A sweep: a tick of `start` every 20,000 cycles delays `start`.
+    tick = [("*", "irq.tick.burst", 1), ("*", "irq.tick.spacing", 20000),
+            ("*", "irq.tick.cost", "@s"), ("*", "irq.tick.delays", "rt"),
+            ("L0", "horizon", 10 ** 7)]
+    ends, sweep = {}, (0, 100, 300, 500, 1500, 3000, 4000)
+    for miss in sweep:
+        costs(miss=miss)
+        for name, more in (("plain", ()), ("model", shape_of())):
+            rc, out, b = one("start", more=more, params=tick)
+            ends[name, miss] = b[0]["endpoint"]
+            if (rc == 0) != (b[0]["endpoint"] == "rt") or (rc == 1) != ("horizon" in out):
+                ends[name, miss] = (rc, out)
+    # The tick costs 279 + 54 misses, or 279 + 2 misses and a cut of 4.
+    ck("fetch: a sweep converges as long as the ticks cost less than their spacing, no longer",
+       ends == {("plain", m): "rt" if 279 + 54 * m < 20000 else "rt-none" for m in
+                sweep} | {
+                    ("model", m): "rt" if 279 + 6 * m < 20000 else "rt-none" for m in
+                    sweep}, ends)
+    costs()
 
 
 # ---- predict.py
@@ -409,36 +651,109 @@ def predict():
 def validate(sha):
     cols = "config load metric variant test build profile status unit max elf_sha256"
 
-    def go(t3=300, profile="bounded", elf=sha, unit="cycle", held=14, drop=False):
+    def go(t3=300, profile="bounded", elf=sha, unit="cycle", held=14, drop=False, rt=None,
+           limits="good*.tsv", test="ist", name="3"):
         rows = [("R0", "L0", "M2", "ist", e, "+i", profile, "ok", unit, v, elf)
                 for e, v in (("t1", 0), ("t2", 321), ("t3", t3))]
-        rows.append(("R0", "L0", "M6", "irqoff", "ist", "+i", profile, "ok", "cycle", held, elf))
+        rows.append(("R0", "L0", "M6", "irqoff", test, "+i", profile, "ok", "cycle", held, elf))
+        if rt is not None:
+            rows.append(("R0", "L0", "M4", "ipc", "round-trip", "+i", profile, "ok", unit, rt, elf))
         put("bounded.tsv", cols, *rows)
-        put("irqoff.tsv", "config load metric variant test build profile class max",
-            *[("R0", "L0", "M6", "irqoff", "ist", "+i", profile, c, v)
-              for c, v in ((3, 5), (3, held)) + (((5, 1),) if drop else ())])
-        rc, out = run("validate.py", "--matrix", "bounded.tsv", "--bounds", "good*.tsv",
+        put("irqoff.tsv", "config load metric variant test build profile boot class count max p99",
+            *[("R0", "L0", "M6", "irqoff", test, "+i", profile, 1, c, 9, v, v)
+              for c, v in ((name, 5), (name, held)) + ((("5", 1),) if drop else ())])
+        if os.path.exists(f"{tmp}/v.tsv"):
+            os.remove(f"{tmp}/v.tsv")
+        rc, out = run("validate.py", "--matrix", "bounded.tsv", "--bounds", limits,
                       "--output", "v.tsv")
-        return rc, out
-    rc, out = go()
-    v = {r["endpoint"]: r for r in get("v.tsv")} if rc == 0 else {}
+        return rc, out, {(r["path"], r["endpoint"], r["lock_class"]): r for r in get("v.tsv")} \
+            if os.path.exists(f"{tmp}/v.tsv") else {}
+    own = "irqoff", "irqoff", LOCK["3"]
+    rc, out, v = go()
     ck("validate: maxima at or below the bounds of ipath.py", rc == 0 and
-       (v["trap"]["bound_over_observed"], v["service"]["bound_over_observed"],
-        v["irqoff"]["observed"]) == ("n/a", "1", "14"), (out, v))
-    rc, out = go(t3=334)
-    ck("validate: one cycle above: exit 1, and the row is kept", rc == 1 and any(
-        r["verdict"] == "ABOVE" and r["bound"] == "333" for r in get("v.tsv")), out)
+       (v["ist", "trap", "-"]["bound_over_observed"], v["ist", "service", "-"]["bound_over_observed"],
+        v[own]["observed"], v[own]["test"]) == ("n/a", "1", "14", "ist"), (out, v))
+    rc, out, v = go(t3=334)
+    ck("validate: one cycle above: exit 1, and the row is kept", rc == 1 and
+       (v["ist", "wake", "-"]["verdict"], v["ist", "wake", "-"]["bound"]) == ("ABOVE", "333"), out)
     ck("validate: a lock class above its bound: exit 1", go(held=15)[0] == 1)
     ck("validate: another ELF: exit 2", go(elf="f" * 64)[0] == 2)
     ck("validate: another unit: exit 2", go(unit="time tick")[0] == 2)
-    rc, out = go(drop=True)
-    ck("validate: a class without a bound: exit 2", rc == 2 and "0 bounds" in out, out)
+    rc, out, v = go(drop=True)
+    ck("validate: a class without a bound: exit 2, and the others are compared", rc == 2 and
+       "missing" in out and v[own]["verdict"] == "pass", (out, v))
+    ck("validate: a class that is no number: exit 2", go(name="TURNSTILE_OWNER")[0] == 2)
+    ck("validate: windows of another run than ist and chan: exit 2", go(test="ipc")[0] == 2)
     shutil.copy(f"{tmp}/good.tsv", f"{tmp}/good2.tsv")
     ck("validate: two bounds for one maximum: exit 2", go()[0] == 2)
     os.remove(f"{tmp}/good2.tsv")
-    rc, out = go(t3=10 ** 9, profile="performance")
+    rc, out, v = go(t3=10 ** 9, profile="performance")
     ck("validate: the performance profile is listed, not compared", rc == 0 and
-       {r["verdict"] for r in get("v.tsv")} == {"not compared"}, out)
+       {r["verdict"] for r in v.values()} == {"not compared"}, out)
+    # partial.tsv: trap and the later stages are parts, class 4 has no bound, rt and class 3 have.
+    rc, out, v = go(t3=0, rt=12, limits="partial.tsv")
+    ck("validate: parts are incomplete, never passed, and whole bounds are compared", rc == 1 and {
+        k: x["verdict"] for k, x in v.items()} == {
+            ("ist", "trap", "-"): "incomplete", ("ist", "service", "-"): "incomplete",
+            ("ist", "wake", "-"): "incomplete", ("M4", "rt", "-"): "pass", own: "pass"} and
+       "W_off" in v["ist", "trap", "-"]["why"] and v["ist", "trap", "-"]["bound"] == "-", (out, v))
+    rc, out, v = go(rt=13, limits="partial.tsv")
+    ck("validate: M4 is measured as variant ipc, and can fail", rc == 1 and
+       v["M4", "rt", "-"]["verdict"] == "ABOVE", (out, v))
+    rc, out, v = go(name="4", limits="partial.tsv")
+    ck("validate: a class whose bound could not be computed is incomplete", rc == 1 and
+       v["irqoff", "irqoff", LOCK["4"]]["verdict"] == "incomplete", (out, v))
+    # open.tsv: the only window of class 4 is open, so nothing of it was priced.
+    rc, out, v = go(name="4", limits="open.tsv")
+    ck("validate: a class with nothing but open windows is incomplete, not another ELF", rc == 1 and
+       v["irqoff", "irqoff", LOCK["4"]]["verdict"] == "incomplete", (out, v))
+
+
+# ---- the names that the scripts, the measurements and the kernel use
+
+def names():
+    docs = f"{ROOT}/docs/wcet"
+    paths = t.read(f"{docs}/paths.tsv", PATHS.split())
+    spec = importlib.util.spec_from_file_location("validate", f"{HERE}/validate.py")
+    v = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(v)
+    with open(f"{ROOT}/kernel/include/lock.h", encoding="utf-8") as f:
+        text = re.sub(r"/\*.*?\*/", "", f.read(), flags=re.S)
+    enum = re.search(r"enum lock_class \{(.*?)\}", text, re.S)[1].replace("= 0", "").split(",")
+    number = {x.strip().removeprefix("LOCK_CLASS_"): str(n) for n, x in enumerate(enum)}
+    got = {(r["lock_class"], r["lock_number"]) for r in paths if r["endpoint"] == "irqoff"}
+    ck("names: every window has the number of its lock class", len(got) > 15 and all(
+        number.get(c, "-") == n and (c in number or c == "RAW") for c, n in got), got)
+    ck("names: the two classes of this test", all(number[c] == n for n, c in LOCK.items()))
+    stages = {(r["path"], r["endpoint"]) for r in paths}
+    with open(f"{ROOT}/scripts/milkv-duo/metrics.tsv", encoding="utf-8") as f:
+        keys = {(r["metric"], r["variant"], x) for r in csv.DictReader(
+            (x for x in f if not x.startswith("#")), delimiter="\t")
+            if "R0" in r["config"].split(",") and r["applicable"] == "yes"
+            for x in r["test"].split(",")}
+    mine = {k for k in keys if (k[0], k[2]) in v.END}
+    ck("names: every test of M2 and M4 has its path and endpoint in paths.tsv", len(mine) >= 7 and
+       all((v.PATH.get(k[:2]), v.END[k[0], k[2]]) in stages for k in mine), (mine, stages))
+    ck("names: the runs that M6 is read from",
+       {k[2] for k in keys if k[:2] == ("M6", "irqoff")} == set(v.IRQOFF), keys)
+    with open(f"{docs}/README.md", encoding="utf-8") as f:
+        text = f.read()
+    _, helped = run("ipath.py", "--help")
+    used = re.findall(r"(--[a-z-]+) docs/wcet/(\S+\.tsv)", text)
+    ck("names: the documented call of ipath.py uses every table there is", {
+        "--paths", "--loops", "--params", "--indirect", "--excluded", "--sites",
+        "--cache-model"} == {o for o, _ in used} and all(
+            o in helped and os.path.exists(f"{docs}/{f}") for o, f in used), used)
+    at = t.read(f"{docs}/sites.tsv", ("elf", "address", "class"))
+    ck("names: every device class is in the list of what to measure",
+       at and all(r["class"] in text for r in at), at)
+    try:
+        fetch_rules.Shape(f"{tmp}/shape", f"{docs}/cache-model.tsv", "R0")
+        ck("names: cache-model.tsv claims nothing without evidence", True)
+    except t.Invalid as e:
+        ck("names: cache-model.tsv claims nothing without evidence", False, e)
+    ck("names: a number is written exactly, or rounded up", [
+        t.show(Fraction(x)) for x in ("1/3", "22526135", "2/5")] == ["0.333334", "22526135", "0.4"])
 
 
 # ---- tables.py loaded_sha() and what gen-tables.py --check makes of it
@@ -547,6 +862,7 @@ def main():
         sha = ipath()
         predict()
         validate(sha)
+        names()
         loaded()
     finally:
         shutil.rmtree(tmp)

@@ -20,12 +20,14 @@ has no d3 and does not count.
 A cost is (d3 - the smallest d1) / per. A total replaces the instructions that
 includes names, an increment is added to the cost of base. A block gives an
 average, so its maximum is not that of one instruction; the column sample says so.
+The maximum is exact, or rounded up where the decimals do not end: a bound rests on it.
 
 Exit 0 written; 1 a class of --classes, or any class seen, has fewer than
 100,000 valid samples under a load or no positive maximum; 2 bad input.
 """
 
 import argparse
+import fractions
 import importlib.util
 import math
 import os
@@ -108,6 +110,7 @@ def main():
         if not empty[c, load]:
             raise t.Invalid(f"class {c} has no empty bracket under {load}")
         e = min(empty[c, load])
+        most = fractions.Fraction(max(xs, default=e) - e, per)
         xs = sorted((x - e) / per for x in xs)
         if len(xs) < NEEDED:
             bad.append(f"{c} has {len(xs)} valid samples under {load}, wanted {NEEDED}")
@@ -115,7 +118,7 @@ def main():
             bad.append(f"{c} has no positive maximum under {load}")
         else:
             rows.append({"class": c, "load": load, "n": len(xs), "min": xs[0],
-                         "median": rank(xs, 0.5), "p99": rank(xs, 0.99), "max": xs[-1],
+                         "median": rank(xs, 0.5), "p99": rank(xs, 0.99), "max": most,
                          "empty": e, "cost_kind": kind, "includes": inc,
                          "base_class": base, "sample": sample})
     bad += [f"{c} was not measured" for c in a.classes.split(",") if c and c not in heads]

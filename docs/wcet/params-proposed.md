@@ -21,7 +21,7 @@ that nothing stops it from being wrong.
 | `irq.timer.*` | see below | same | same | follows from `timers_armed` and the shortest wait (A-TIMER-SPACING) |
 | `irq.gpio.*` | no source | no source | no source | enforced by the fixture |
 | `horizon` | 1000000000 | same | same | choice, not a fact |
-| `pa_blocks` | **none** | **none** | **none** | to be read from a boot log |
+| `pa_blocks` | **none** | **none** | **none** | to be read from a boot log; only lock class PA needs it |
 
 L0 is the fixture and the servers, L1 adds a spinner at the lowest priority, L2
 (`chan` only) adds 256 queued notifications. Parameters are per load and not per
@@ -29,15 +29,30 @@ path, so each value is the largest over the paths of that load.
 
 ## Are the bounds finite?
 
-With these values and placeholder costs, every M2 and M4 sum converges. Before the
-last round of tightening none did. Two limits of that statement:
+That depends on the costs, which nobody has measured. The sum over the ticks converges only
+while the ticks cost less than the time between them. The table has the largest cost of a cache
+event, in cycles, at which it still does, when every instruction costs 1 cycle. These are
+**made-up costs**: the table is a property of the code and of the model, not of the board.
 
-- **The margin is small.** The sum over the ticks converges only while the ticks cost
-  less than the time between them. With every placeholder cost doubled it no longer
-  does, for any stage. Whether it does with calibrated costs is open.
-- **M2 stays `-part`.** Three pieces have no row: the delay from the pin to the
-  vector, the longest window with interrupts off, and the rest of a kernel call that
-  the edge interrupted. Only `rt` of M4 is a whole bound.
+| Cost of an event | L0, pessimistic | L0, all rules of `fetch.py` | L2, pessimistic | L2, all rules |
+| --- | --- | --- | --- | --- |
+| miss = walk, no dirty victim | 2.5 | 8.3 | 2.1 | 7.1 |
+| miss = dirty victim = walk | 2.1 | 5.6 | 1.8 | 4.8 |
+| miss = dirty victim, walk three times that | 1.1 | 3.4 | 1.0 | 2.9 |
+| miss only | 5.0 | 16.2 | 4.3 | 14.0 |
+
+All rules means a 32 KB, 2-way FIFO instruction cache, `fetch_ahead_lines` 1,
+`fetch_stray_lines` 0 and `yes` for the other properties of `cache-model.tsv`, which is an
+assumption for the table and not known of the board. In the second row, L0, `icache_blocking`
+unknown gives 5.62 in place of 5.68 and `time_untrapped` unknown 4.1: if reading `time` traps to
+the firmware, each of the many reads in a tick can empty the cache.
+
+- **A miss to DRAM is likely to cost more than any of these.** Then no stage of M2 or M4 has a
+  finite bound, and `ipath.py` says so (`-none`, the horizon is passed). That is a result.
+- With all rules, 94 % of the misses that are left in a tick without work are data accesses
+  (30,000 of 32,000). Each is charged a miss, as its address is not known to the analysis.
+- **M2 stays `-part`** in any case: windows with interrupts off are open, and the rest of a
+  kernel call that the edge interrupted has no row. Only `rt` of M4 can be a whole bound.
 
 What is left is mostly `kernel_exit`: each one is charged for all its restarts, for
 up to `2 * timers_armed` expiries with all timers due in each, and for the settle of
@@ -245,9 +260,9 @@ tried on the board. It belongs to the open segment `W_kcall`, which has to inclu
 - **`pa_blocks`** (only for lock class PA, not for M2 or M4): the number in the line
   `pa_init: %u sysram blocks` at boot (`kernel/ext/pa.c:313`). No boot log of the
   board is in the repository.
-  Only the `irqoff` rows of class PA depend on it. But `ipath.py` evaluates every loop row
-  of an ELF before it searches, so until the value is there it stops with exit 2 for all
-  bounds, those of M2 and M4 included.
+  Only the `irqoff` rows of class PA depend on it. Without the value these have no bound
+  (`irqoff-none`), and nothing else is affected, apart from `W_off`, which is the largest of all
+  classes.
 
 ## As rows of params.tsv
 

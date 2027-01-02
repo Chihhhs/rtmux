@@ -8,7 +8,7 @@
 usage: gen-tables.py --build <build dir> [--out docs/wcet] [--judgements paths.toml]
                      [--check [--exact]]
 
-Writes paths.tsv, loops.tsv, excluded.tsv, indirect.tsv, params.tsv and loops.md. Addresses,
+Writes paths.tsv, loops.tsv, excluded.tsv, indirect.tsv, sites.tsv, params.tsv and loops.md. Addresses,
 hold exits, SHA-256 values and coverage counts come from the ELF files of <build
 dir> (build/milkv-duo); what a person has to judge is in paths.toml, keyed by
 function, source line and the text of that line.
@@ -40,6 +40,10 @@ How a judgement finds its address:
   count     the instructions of function `in` that belong to a line of `lines`,
             also those inlined there: how often each runs in one call of it
   indirect  the indirect jump that belongs to file:line
+  site      the access to a device on file:line, in every copy of the line: its stores, and
+            with `reads` its last load, after those that fetch the address. A line of
+            `file` that matches the pattern of [device] has to be a site, or be listed
+            there as `elsewhere`, which fails once a path meets it
   never     a function or a call that does not run; the branches that lead
             nowhere else are excluded (class Never)
 Interrupts-off windows are not listed by a person. Every instruction that can
@@ -69,12 +73,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SIE = "sstatus"
 PATHS = ("config", "build", "path", "segment", "endpoint", "lock_class", "entry", "exit",
-         "elf", "sha256", "loaded_sha256", "load", "irq", "symbol", "source")
+         "elf", "sha256", "loaded_sha256", "load", "irq", "symbol", "source", "lock_number")
 LOOPS = ("elf", "address", "bound", "source", "evidence_file", "evidence_id", "status",
          "kind", "paths", "symbol")
 EXCLUDED = ("elf", "address", "excluded", "source", "evidence_id", "status", "paths",
             "symbol")
 INDIRECT = ("elf", "address", "targets", "source", "evidence_id")
+SITES = ("elf", "address", "class", "source", "symbol")
 PARAMS = ("load", "name", "value", "source", "evidence_id")
 
 
@@ -220,7 +225,7 @@ class Finder(ipath.Paths):
     """ipath's search; a loop or an indirect jump without an entry is noted, not fatal."""
 
     def __init__(self, elf, targets, regions=(), cuts=None, totals=None):
-        self.unknown, self.kept = set(), {}
+        self.unknown, self.kept, self.met = set(), {}, set()
         super().__init__(elf, Unit(), {}, targets, {}, {}, dict.fromkeys(regions, (1, "-")), cuts,
                          totals)
         self.plain = Finder(elf, targets) if cuts else None
@@ -287,6 +292,7 @@ class Finder(ipath.Paths):
         return a in self.unknown
 
     def weight(self, i):  # asked for live code only
+        self.met.add(i.addr)
         if i.addr in self.unknown:
             self.missing.add(i.addr)
         return super().weight(i)
@@ -657,6 +663,7 @@ class Tables:
         self.used_cuts = collections.defaultdict(set)
         self.used_to = {n: set() for n in self.images}
         self.finders, self.never = {}, {}
+        self.numbers = self.lock_numbers(*j["lock_class"]["numbers"])
 
     def fail(self, s):
         self.bad.append(s)
@@ -668,6 +675,86 @@ class Tables:
             self.ids[i] += 1
         if e.get("status", "Asserted") != "Asserted":
             self.fail(f"{what}: only Asserted is supported, no proof is run here")
+
+    def lock_numbers(self, f, enum):
+        """{class: its number} from the enum, which a measurement prints as a number."""
+        text = re.sub(r"/\*.*?\*/", "", "\n".join(self.src.lines(f)), flags=re.S)
+        m = re.search(rf"enum {enum} \{{(.*?)\}}", text, re.S)
+        names = [x.strip() for x in m[1].split(",") if x.strip()] if m else []
+        if not names or not names[0].endswith("= 0") or any("=" in x for x in names[1:]):
+            raise t.Failed(f"{f}: enum {enum} does not count from 0")
+        return {x.partition(" ")[0].removeprefix("LOCK_CLASS_"): n for n, x in enumerate(names)}
+
+    def sites(self):
+        """Rows for the instructions that access a device."""
+        out = []
+        for d in self.j["device"]:
+            im, f = self.images[d.get("elf", "kernel")], d["file"]
+            im.load_lines(im.elf.insns)
+            code = collections.defaultdict(lambda: collections.defaultdict(list))
+            for a in im.order:
+                for g, n in {x[1:] for x in im.lines(a)}:
+                    if g == f:  # apart for every chain of calls that it was inlined through
+                        code[n][im.start(a), im.lines(a)[-1]].append(a)
+            sites = {e["line"]: e for e in d["site"]}
+            for n, text in enumerate(self.src.lines(f), 1):
+                if re.search(d["pattern"], text) and not text.startswith("#") and \
+                        n not in sites and n not in d["elsewhere"]:
+                    self.fail(f"{f}:{n}: a device access that is no site")
+            for n in d["elsewhere"]:
+                if not re.search(d["pattern"], self.src.lines(f)[n - 1]):
+                    self.fail(f"{f}:{n}: no device access")
+                met = {a for (image, _), s in self.finders.items() if self.images[image] is im
+                       for a in s.met}
+                if any(a in met for x in code[n].values() for a in x):
+                    self.fail(f"{f}:{n}: a device access on a path that is no site")
+            for n, e in sorted(sites.items()):
+                self.src.check(f, n, e["text"])
+                if not code[n]:
+                    self.fail(f"{f}:{n}: the device access has no code")
+                for at in code[n].values():
+                    ops = {x: [a for a in at if im.elf.insns[a].op in y] for x, y in (
+                        ("load", ipath.LOAD), ("store", ipath.STORE))}
+                    got = ops["store"] + (ops["load"][-1:] if e.get("reads") else [])
+                    if len(got) != e.get("reads", 0) + e.get("writes", 0):
+                        self.fail(f"{f}:{n}: {len(got)} accesses in {where(im, at[0])}")
+                    out += [dict(elf=im.elf.name, address=f"{a:x}", source=f"{f}:{n}",
+                                 symbol=im.name(a), **{"class": e["class"]}) for a in sorted(got)]
+        for x in self.j["build"]["device_tests"]:
+            self.src.check(*x)
+        # A driver that [[device]] does not list: its function reads where the device is.
+        for name in self.j["build"]["device_base"]:
+            im = self.images["kernel"]
+            held = {im.start(int(x["address"], 16)) for x in out if x["elf"] == im.elf.name}
+            met = {a for (image, _), s in self.finders.items() if self.images[image] is im
+                   for a in s.met}
+            users = self.refers(im, im.data_symbols()[name])
+            if not users:
+                self.fail(f"no code reads {name}")
+            tests = {tuple(x[:2]) for x in self.j["build"]["device_tests"]}
+            for a in sorted(users & met):
+                if im.start(a) not in held and not any(x[1:] in tests for x in im.lines(a)):
+                    self.fail(f"{im.name(a)} on a path reads {name} and has no site")
+        return out
+
+    @staticmethod
+    def refers(im, to):
+        """The auipc instructions that form the address `to` with one of the next 8."""
+        out = set()
+        for n, a in enumerate(im.order):
+            i = im.elf.insns[a]
+            if i.op != "auipc":
+                continue
+            hi = (int(i.args[1], 0) ^ 0x80000) - 0x80000 << 12
+            for b in im.order[n + 1:n + 9]:
+                x = im.elf.insns[b]
+                m = re.fullmatch(rf"(-?\d+)\({i.args[0]}\)", x.args[-1]) or \
+                    x.op == "addi" and x.args[1] == i.args[0] and re.match(r"(-?\d+)", x.args[2])
+                if m and (a + hi + int(m[1])) % 2 ** 64 == to:
+                    out.add(a)
+                if x.args[0] == i.args[0] and x.op not in ipath.STORE:
+                    break  # another value
+        return out
 
     # ---- indirect jumps
 
@@ -978,6 +1065,10 @@ class Tables:
     def step(self, p, name, image, *rest):
         row = dict(path=p["path"], endpoint=p["endpoint"], lock_class="-",
                    irq=p.get("irq", "on"), load=p["load"])
+        if image in ("calib", "longest"):
+            self.paths.append(self.complete(dict(
+                row, segment=name, entry=f"{image}:{rest[0]}", exit="-", source="-"), None, None))
+            return
         if image == "open":
             self.paths.append(self.complete(dict(
                 row, segment=name, entry=f"open:{rest[0]}", exit="-", source="-"), None, None))
@@ -1039,6 +1130,9 @@ class Tables:
         if im and len(im.elf.symbols[name.partition("+")[0]]) != 1:
             name = f"{a:x}"
         row["symbol"] = name
+        row["lock_number"] = self.numbers.get(row["lock_class"], "-")
+        if row["lock_class"] not in ("-", "RAW", *self.numbers):
+            raise t.Failed(f"lock class {row['lock_class']} is not in the enum")
         return row
 
     def add(self, row, image, entry, goal, after=False, measured=False):
@@ -1464,7 +1558,7 @@ def places(at):
     return "; ".join(f"`{f}:{', '.join(map(str, sorted(ns)))}`" for f, ns in sorted(by.items()))
 
 
-def document(g, params, ind):
+def document(g, params, ind, devices):
     j, out = g.j, []
     w = out.append
     w("<!-- Generated by scripts/wcet/gen-tables.py from scripts/wcet/paths.toml. "
@@ -1513,6 +1607,12 @@ def document(g, params, ind):
                                    if a in g.used_to[e.get("elf", "kernel")]))
         why[e["id"]].append((", ".join(sites), to, e["why"], e["id"]))
     w(table(("Sites", "Targets", "Why this set", "ID"), [x for v in why.values() for x in v]))
+    w("## Device accesses\n")
+    w("What `sites.tsv` gives a class of its own, and why the cost of an ordinary access does not "
+      "do: " + j["build"]["device"].strip() + "\n")
+    n = collections.Counter((x["source"], x["class"]) for x in devices)
+    w(table(("Access", "Class", "Instructions"), [(f"`{x}`", f"`{c}`", k)
+                                                  for (x, c), k in sorted(n.items())]))
     w("## Excluded branches\n")
     w("What is said never to run, and how many branches of `excluded.tsv` follow from it. "
       "A bound that leaves such a branch out carries the ID. `all` paths include `irqoff`.\n")
@@ -1537,7 +1637,7 @@ def document(g, params, ind):
             [(x["id"], used[x["id"]] or "-", x["statement"], x["basis"])
              for x in j["assumption"]]))
     w("## Parameters without a value\n")
-    w("`ipath.py` stops when a row needs one of them. All others are in `params.tsv`, and "
+    w("What needs one of them has no bound (`-none`). All others are in `params.tsv`, and "
       "`params-proposed.md` says where they come from.\n")
     w(table(("Name", "Load", "Why"), [(f"`{n}`", x, s) for x, n, v, s, _ in params if v is None]))
     w("## Coverage of the stages\n")
@@ -1616,6 +1716,7 @@ def main():
     g.loops()
     params = g.params()
     g.inventory()
+    sites = g.sites()
     if g.bad:
         raise t.Failed("\n  ".join([f"{len(g.bad)} problems"] + g.bad))
     made = "generated by scripts/wcet/gen-tables.py from scripts/wcet/paths.toml; do not edit"
@@ -1630,11 +1731,13 @@ def main():
                          [{"paths": "-", **x} for x in g.rows]),
         "excluded.tsv": tsv([made, "what each ID says: loops.md"], EXCLUDED, g.cut_rows),
         "indirect.tsv": tsv([made], INDIRECT, ind),
-        "params.tsv": tsv([made, "no value, so ipath.py stops until it is decided:"] +
+        "sites.tsv": tsv([made, "mmio:<x> is a cost class, mmio where that one has no cost"],
+                         SITES, sites),
+        "params.tsv": tsv([made, "no value, so what needs it has no bound:"] +
                           [f"  {n} ({x}): {s}" for x, n, v, s, _ in params if v is None], PARAMS,
                           [dict(load=x, name=n, value=v, source=s, evidence_id=i)
                            for x, n, v, s, i in params if v is not None]),
-        "loops.md": document(g, params, ind),
+        "loops.md": document(g, params, ind, sites),
     }
     stale, same = [], "equal"
     for name, text in files.items():
