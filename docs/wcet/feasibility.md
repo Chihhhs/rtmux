@@ -2,12 +2,13 @@
 
 **Every cost on this page is made up.** The numbers say how the analysis behaves, not how the board
 does. No hit is assumed here in any bound; the variants are estimates, and `ipath.py` has none of
-them.
+them. They were made with a one-off script that is not in the repository, so of the tables below
+only the rows that charge every data access can be had again with `ipath.py` and made-up costs.
 
 A bound of M2 or M4 exists only while the clock tick, as analyzed, needs less than the whole
 processor: 1 quiet tick a millisecond (10^6 cycles) and one in 3.33 ms that expires a timer. The
 tables below give the largest cost of a miss, a walk and a write-back, all three alike, up to which
-that holds. Every other instruction costs 1 cycle, and "fetch rules" means that all seven
+that holds. The 10^6 and the 3,333,333 cycles are those periods at 1 GHz. Every other instruction costs 1 cycle, and "fetch rules" means that all seven
 properties of `cache-model.tsv` are known.
 
 ## The quiet tick
@@ -62,3 +63,7 @@ The share of the data accesses that may miss at most, so that the tick converges
 
 If the sum does not converge, the analysis has found no bound. That is no proof that the latency
 of the board has none.
+
+A limit that is met is necessary for a bound and not sufficient. M2 also needs every
+interrupts-off window closed, the longest stretch of a kernel call without a preemption point, the
+trap entry and measured costs (`calibration.md`).

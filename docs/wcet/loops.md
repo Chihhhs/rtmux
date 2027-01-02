@@ -11,7 +11,13 @@ code enforces or an assumption says; the longest path, not the likely one, is ch
 
 | Loop | n | Bound | What limits it | ID |
 | --- | --- | --- | --- | --- |
-| `arch/riscv/include/ticket-lock.h:15` | 284 | `0` | waiting for the ticket: nobody else holds the lock | A-ONE-HART |
+| `kernel/core/globals.c:169` | 1 | `IRQOFF_BUCKETS` | one turn a bucket | E-CONST |
+| `kernel/core/globals.c:200` | 1 | `IRQOFF_BUCKETS` | one turn a bucket | E-CONST |
+| `kernel/ext/process.c:260` | 1 | `RLIM_NLIMITS` | one turn a resource limit | E-CONST |
+| `kernel/ext/manipulate.c:175` | 1 | `3` | the copy of the 144 bytes of `struct _pte_range_stats`, 48 a turn | E-CONST |
+| `kernel/ext/manipulate.c:205` | 1 | `_PTE_SPAN_KINDS` | one turn a kind of operation | E-CONST |
+| `kernel/sched/thread.c:20` | 1 | `0` | a compare-and-swap of the destroy claim | A-LRSC |
+| `arch/riscv/include/ticket-lock.h:15` | 286 | `0` | waiting for the ticket: nobody else holds the lock | A-ONE-HART |
 | `kernel/core/globals.c:129` | 1 | `63` | floor(log2) of a 64-bit number by shifting | E-CONST |
 | `kernel/core/idle.c:115` | 1 | `NUM_PRI` | one turn a priority | E-CONST |
 | `kernel/core/idle.c:118` | 1 | `threads` | the ready threads of one priority | A-THREADS |
@@ -265,15 +271,15 @@ What is said never to run, and how many branches of `excluded.tsv` follow from i
 | --- | --- | --- | --- |
 | A-MTRAP | - | Machine mode interrupts the hart only for the timer of `sbi_set_timer`, once for each call at most. | OpenSBI v1.9, `lib/sbi/sbi_timer.c`: the trap handler takes the event off the list and `__sbi_timer_update_device` then clears `MIE.MTIP`; only `sbi_timer_smode_event_start` puts it back, and nothing else starts an event. No counter overflow interrupt is set up, and there is no other hart to send an IPI. Read, not tested on the board. |
 | A-OUTERMOST | - | A hold is entered with interrupts on and ends at the first instruction that turns them on again. A hold inside another one is charged to the outer one. | How `irqoff_open` and `irqoff_close` measure it (`kernel/include/lock.h:125-170`). |
-| A-ONE-HART | 306 | One hart runs the kernel, and whoever holds a spinlock or writes a seqlock does not lose the hart before it is done. So no one else can hold or change what is waited for, and the wait takes no turn. | `CONFIG_PROCESSORS_MAX=1`; kspinlocks turn interrupts off. That every ticket, capability and seqlock holder runs to the end undisturbed was read, not proven. |
+| A-ONE-HART | 308 | One hart runs the kernel, and whoever holds a spinlock or writes a seqlock does not lose the hart before it is done. So no one else can hold or change what is waited for, and the wait takes no turn. | `CONFIG_PROCESSORS_MAX=1`; kspinlocks turn interrupts off. That every ticket, capability and seqlock holder runs to the end undisturbed was read, not proven. |
 | A-HARTS | 1 | The system page counts `num_processors` harts, as many as the kernel is built for. | `init_smp` takes the number from the board (`kernel/startup/smp.c:16-19`); only the configuration says 1. |
-| A-LRSC | 59 | With interrupts off on one hart an `sc` after its `lr` succeeds and a compare-and-swap sees no other writer, so neither is repeated. | The ISA promises success in the end, not at the first try. The C906 has to confirm this. |
+| A-LRSC | 60 | With interrupts off on one hart an `sc` after its `lr` succeeds and a compare-and-swap sees no other writer, so neither is repeated. | The ISA promises success in the end, not at the first try. The C906 has to confirm this. |
 | A-THREADS | 16 | No list of threads (one ready level, the waiters of a sync chain, its turnstiles, the deferred priorities, the receivers of a channel) is longer than `threads`. | A thread is on such a list at most once, and a turnstile needs a thread that waits. The kernel enforces no limit on threads. |
 | A-TIMERS | 5 | No slot of a timer queue holds more than `timers_armed` timers. | All armed timers may share a slot. The kernel enforces no limit on timers. |
 | A-CLOCKPERIOD | 9 | There are two timer queues of four slots each. | `timer_init` makes them; only a change of the clock period adds one, and no fixture changes it. |
 | A-NO-SPORADIC | 18 | No thread is SCHED_SPORADIC, so the replenishment list is empty. | Both fixtures ask for SCHED_FIFO (`rt-record.h:92`, `ipc-roundtrip.c:126`) and roottask for SCHED_RR; the loader sets another policy only when a spawn asks for it. |
 | A-BLOCKS | 1 | Physical memory has `pa_blocks` sysram blocks. | Fixed at boot by the device tree; the number for the board has not been read. |
-| E-CONST | 19 | The loop statement itself stops at a compile-time constant or at the width of a register. | The cited source line. |
+| E-CONST | 24 | The loop statement itself stops at a compile-time constant or at the width of a register. | The cited source line. |
 | E-VECTOR | 2 | A vector has at most `VECTOR_MAX` entries. | `vector_grow` refuses a larger index (`kernel/object/vector.c`). |
 | E-PRIL | - | A `pril` list is linked by occupied level, and a level is a priority with or without the head flag, so there are at most `2 * NUM_PRI`. | `PRIL_PRIORITY` (`kernel/core/misc.c:74`) and the analysis model of the task. |
 | E-CAPS | 5 | A capability table has `RTMUX_PROCESS_ENDPOINT_CAP_SLOTS` slots. | Every `rtmux_cap_table_init` call passes that array and its size. |
@@ -360,12 +366,12 @@ A window is covered when every way from its start to where interrupts are on aga
 | CONNECT | 3 | 3 | 0 | 0 |
 | DEBUG | 1 | 1 | 0 | 0 |
 | INTREVENT | 13 | 5 | 1 | 8 |
-| MEMPART | 34 | 24 | 2 | 10 |
+| MEMPART | 34 | 26 | 2 | 8 |
 | PA | 5 | 3 | 1 | 2 |
 | PRIO_DEFER | 4 | 4 | 1 | 0 |
 | PROCESS | 9 | 1 | 0 | 8 |
-| PROCVEC | 127 | 77 | 4 | 50 |
-| RAW | 50 | 26 | 7 | 24 |
+| PROCVEC | 127 | 79 | 5 | 48 |
+| RAW | 50 | 27 | 7 | 23 |
 | SCHED | 16 | 12 | 11 | 4 |
 | SOUL | 8 | 6 | 3 | 2 |
 | SS_REPL | 3 | 3 | 0 | 0 |
@@ -374,9 +380,9 @@ A window is covered when every way from its start to where interrupts are on aga
 | TIMER | 13 | 12 | 7 | 1 |
 | TURNSTILE | 16 | 3 | 3 | 13 |
 | TURNSTILE_OWNER | 33 | 24 | 4 | 9 |
-| **all** | 405 | 248 | 60 | 157 |
+| **all** | 405 | 253 | 61 | 152 |
 
-**Covered is not the same as full coverage.** A covered window with excluded branches is covered only while their assumptions hold, and most of these describe the measured workload, not the kernel: `A-NO-CONSOLE` 51, `A-NO-TRACE` 17, `A-NO-GROW` 14, `A-NO-SPORADIC` 13, `A-NO-IPI` 8, `A-NO-TEARDOWN` 8, `A-NO-CHAIN` 5, `A-ONE-SHOT` 5, `A-TIMED-WAIT` 3, `A-TIMER-WAITS` 2, `E-NO-HOOKS` 1 windows.
+**Covered is not the same as full coverage.** A covered window with excluded branches is covered only while their assumptions hold, and most of these describe the measured workload, not the kernel: `A-NO-CONSOLE` 52, `A-NO-TRACE` 17, `A-NO-GROW` 14, `A-NO-SPORADIC` 13, `A-NO-IPI` 8, `A-NO-TEARDOWN` 8, `A-NO-CHAIN` 5, `A-ONE-SHOT` 5, `A-TIMED-WAIT` 3, `A-TIMER-WAITS` 2, `E-NO-HOOKS` 1 windows.
 
 34 more instructions turn interrupts off where they are off already, on every way through the code. No window begins there, and the window around them covers them; `paths.tsv` has them as `inside:`. No excluded branch is used to tell this.
 
@@ -474,13 +480,11 @@ A window can have several causes, so the counts do not add up.
 | loop without a bound in `cost_calib` | 1 | RAW | `kernel/core/cost-calib.c:78` |
 | loop without a bound in `interrupt_detach_entry` | 1 | INTREVENT | `kernel/irq/owner.c:63` |
 | loop without a bound in `interrupt_heir_replay` | 1 | INTREVENT | `kernel/irq/core.c:538` |
-| loop without a bound in `irqoff_read` | 1 | RAW | `kernel/core/globals.c:170, 201` |
 | loop without a bound in `kernel_entry` | 1 | RAW | `kernel/init/entry.c:46` |
 | loop without a bound in `kext_debug_attach` | 1 | PROCVEC | `kernel/ext/debug.c:379` |
 | loop without a bound in `kext_exit_thread_info` | 1 | PROCVEC | `kernel/ext/exit.c:312` |
 | loop without a bound in `kext_proc_list_children` | 1 | PROCVEC | `kernel/ext/query.c:543` |
 | loop without a bound in `kext_proc_syschan_detach` | 1 | CHANNEL | `kernel/ext/query.c:501, 505` |
-| loop without a bound in `kext_process_create` | 1 | PROCVEC | `kernel/ext/process.c:261` |
 | loop without a bound in `kext_process_startup` | 1 | PROCVEC | `kernel/ext/process.c:674` |
 | loop without a bound in `kext_soul_stats` | 1 | PROCVEC | `kernel/ext/query.c:212` |
 | loop without a bound in `kprintf_rl_admit` | 1 | RAW | `kernel/printk/kprintf.c:427, 437, 438` |
@@ -488,8 +492,6 @@ A window can have several causes, so the counts do not add up.
 | loop without a bound in `ksys_manipulate` | 1 | MEMPART | `kernel/ext/manipulate.c:38` |
 | loop without a bound in `ksys_sync_condvar_signal` | 1 | TURNSTILE | `kernel/sync/wait.c:2502` |
 | loop without a bound in `ksys_sync_sem_wait` | 1 | TURNSTILE | `kernel/sync/wait.c:2560` |
-| loop without a bound in `ksys_thread_detach` | 1 | PROCVEC | `kernel/sched/thread.c:20` |
-| loop without a bound in `ksys_thread_join` | 1 | PROCVEC | `kernel/sched/thread.c:20` |
 | loop without a bound in `ksys_timer_info` | 1 | PROCVEC | `kernel/time/timer.c:304` |
 | loop without a bound in `ksys_trace_event` | 1 | RAW | `arch/riscv/include/ticket-lock.h:12` |
 | loop without a bound in `lookup_limits` | 1 | PROCESS | `kernel/object/lookup.c:186` |
@@ -497,9 +499,7 @@ A window can have several causes, so the counts do not add up.
 | loop without a bound in `pa_free.part.0` | 1 | PA | `kernel/ext/pa.c:452, 1014` |
 | loop without a bound in `pa_paddr_to_quantum` | 1 | PA | `kernel/ext/pa.c:430` |
 | loop without a bound in `process_clear_as_bindings` | 1 | PROCVEC | `kernel/ext/process.c:106` |
-| loop without a bound in `pte_range_snapshot` | 1 | MEMPART | `kernel/ext/manipulate.c:175` |
 | loop without a bound in `pte_span_hold` | 1 | MEMPART | `kernel/ext/manipulate.c:38` |
-| loop without a bound in `pte_span_snapshot` | 1 | MEMPART | `kernel/ext/manipulate.c:189` |
 | loop without a bound in `rcu_sched_poll` | 1 | RAW | `kernel/sync/rcu.c:52` |
 | loop without a bound in `rcu_sched_scan` | 1 | RAW | `kernel/sync/rcu.c:281` |
 | loop without a bound in `rtmux_cap_sweep_begin` | 1 | RAW | `kernel/cap/table.c:85` |
@@ -551,7 +551,6 @@ A window can have several causes, so the counts do not add up.
 | `cpu_fpu_restore+0x98` | `arch/riscv/fpcontext.S:114` | sstatus gets a value that is not known (`arch/riscv/fpcontext.S:115`) |
 | `kprintf_emit+0x1c` | `arch/riscv/include/cpu-inline.h:51` | it returns to its caller with interrupts off; the call at arch/riscv/trap-handler.c:1101: indirect jump without a target set (`arch/riscv/trap-handler.c:1108`); loop without a bound in `kprintf_emit` (`kernel/printk/kprintf.c:72`) |
 | `kprintf_emit+0x1bc` | `arch/riscv/include/cpu-inline.h:51` | it returns to its caller with interrupts off; the call at arch/riscv/trap-handler.c:1101: indirect jump without a target set (`arch/riscv/trap-handler.c:1108`) |
-| `irqoff_read+0x8` | `kernel/core/globals.c:197` | loop without a bound in `irqoff_read` (`kernel/core/globals.c:170, 201`) |
 | `irqoff_reset+0xc` | `kernel/core/globals.c:212` | the length of a call of `memset` is not known (`kernel/core/globals.c:186`) |
 | `kspinlock_lock+0x0` | `kernel/include/lock.h:130` | it returns to its caller with interrupts off; `ksys_msg_receivev` can be called through a pointer; loop without a bound in `msg_channel_match_locked.part.0` (`kernel/ipc/fastmsg.c:660, 680`) |
 | `ksys_trace_event+0x2b0` | `kernel/trace/instr/trace.c:663` | loop without a bound in `ksys_trace_event` (`arch/riscv/include/ticket-lock.h:12`) |

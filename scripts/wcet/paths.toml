@@ -637,6 +637,18 @@ functions = ["pthread_exit@plt"]
 # ---- parameters
 
 [[param]]
+name = "IRQOFF_BUCKETS"
+define = ["kernel/core/globals.c", "IRQOFF_BUCKETS"]
+
+[[param]]
+name = "RLIM_NLIMITS"
+define = ["include/sys/resource.h", "RLIM_NLIMITS"]
+
+[[param]]
+name = "_PTE_SPAN_KINDS"
+define = ["internal/include/sys/rtmux-core.h", "_PTE_SPAN_KINDS"]
+
+[[param]]
 name = "robust_held"
 value = 2
 confirmed = true
@@ -1220,6 +1232,54 @@ steps = [
 ]
 
 # ---- loops
+
+[[loop]]
+file = "kernel/core/globals.c"
+line = 169
+text = 'for (i = 0; i < IRQOFF_BUCKETS; i++) {'
+bound = "IRQOFF_BUCKETS"
+id = "E-CONST"
+why = "one turn a bucket"
+
+[[loop]]
+file = "kernel/core/globals.c"
+line = 200
+text = 'for (unsigned i = 0; i < IRQOFF_BUCKETS; i++)'
+bound = "IRQOFF_BUCKETS"
+id = "E-CONST"
+why = "one turn a bucket"
+
+[[loop]]
+file = "kernel/ext/process.c"
+line = 260
+text = 'for (i = 0; i < RLIM_NLIMITS; i++) {'
+bound = "RLIM_NLIMITS"
+id = "E-CONST"
+why = "one turn a resource limit"
+
+[[loop]]
+file = "kernel/ext/manipulate.c"
+line = 175
+text = '*out = adp->pte_range;'
+bound = "3"
+id = "E-CONST"
+why = "the copy of the 144 bytes of `struct _pte_range_stats`, 48 a turn"
+
+[[loop]]
+file = "kernel/ext/manipulate.c"
+line = 205
+text = 'for (unsigned k = 0; k < _PTE_SPAN_KINDS; k++) {'
+bound = "_PTE_SPAN_KINDS"
+id = "E-CONST"
+why = "one turn a kind of operation"
+
+[[loop]]
+file = "kernel/sched/thread.c"
+line = 20
+text = 'return __atomic_compare_exchange_n(&thp->destroy_claim, &expected,'
+bound = "0"
+id = "A-LRSC"
+why = "a compare-and-swap of the destroy claim"
 
 [[loop]]
 file = "arch/riscv/include/ticket-lock.h"

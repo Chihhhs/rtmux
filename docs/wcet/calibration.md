@@ -1,7 +1,10 @@
 # What task M needs from a calibration run
 
 For task K (`cost-calib`) and the GPIO polling fixture (`gpio-loopback --poll`). Nothing here has
-been measured yet. `calibrate.py` turns the logs into `calib.tsv`; `ipath.py` uses the maximum of
+been measured yet, so there is no `calib.tsv` and no bound has a number. Costs alone will not
+give M2: interrupts-off windows are still open (`loops.md`), the longest stretch of a kernel call
+without a preemption point is not analyzed, and the trap entry below has no term.
+`calibrate.py` turns the logs into `calib.tsv`; `ipath.py` uses the maximum of
 each class and refuses a bound that needs a class without a row.
 
 ## Requirements for every class
@@ -82,3 +85,6 @@ first instruction of the vector. It would be added once to `trap` of M2 and once
 | `cache.txt`: `line_bytes`, `R0.icache_size`, `R0.icache_ways`, `R0.icache_sets` | task B | every fetch misses |
 | the seven properties in `cache-model.tsv`, each with its evidence | task B; `time_untrapped` from `csr:time` against `csr:cycle` | the fetch rule that needs the property is off |
 | `pa_blocks`, from `pa_init: <n> sysram blocks` of a boot with `-v` | any boot log | windows of the page allocator have no bound |
+| the core clock in the measured runs | the `cycles_per_sec` of the board, with its log | the tick periods of `params.tsv` are cycles at 1 GHz (`docs/milkv-duo.md:4`); at a lower clock a period has fewer cycles |
+| that on the C906B an `sc` after its `lr` succeeds with interrupts off (`A-LRSC`) | T-Head documentation or a test on the board | every bound and covered window that lists `A-LRSC` rests on an unconfirmed property |
+| that machine mode interrupts only for the timer of `sbi_set_timer` (`A-MTRAP`) | read from OpenSBI v1.9; not tested on the board | the count of `mtrap` in every bound is unconfirmed |

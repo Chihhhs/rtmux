@@ -26,6 +26,8 @@ kernel.elf	ffffffc08020dee8	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loop
 kernel.elf	ffffffc0802101e8	3	arch/riscv/include/sv39-lookup.h:79	docs/wcet/loops.md	E-CONST	Asserted	loop	-	cpu_pte_lookup+0x18
 kernel.elf	ffffffc08021029c	3	arch/riscv/include/sv39-lookup.h:79	docs/wcet/loops.md	E-CONST	Asserted	loop	-	cpu_uvaddr_to_paddr+0x30
 kernel.elf	ffffffc080212d88	63	kernel/core/globals.c:129	docs/wcet/loops.md	E-CONST	Asserted	loop	-	irqoff_close+0x30
+kernel.elf	ffffffc080212ef4	IRQOFF_BUCKETS	kernel/core/globals.c:200	docs/wcet/loops.md	E-CONST	Asserted	loop	-	irqoff_read+0x44
+kernel.elf	ffffffc080212f6c	IRQOFF_BUCKETS	kernel/core/globals.c:169	docs/wcet/loops.md	E-CONST	Asserted	loop	-	irqoff_read+0xbc
 kernel.elf	ffffffc080213a38	NUM_PRI	kernel/core/idle.c:115	docs/wcet/loops.md	E-CONST	Asserted	loop	-	idle_pick_thread+0xf8
 kernel.elf	ffffffc080213a84	threads	kernel/core/idle.c:118	docs/wcet/loops.md	A-THREADS	Asserted	loop	-	idle_pick_thread+0x144
 kernel.elf	ffffffc080213b10	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	idle_pick_thread+0x1d0
@@ -144,6 +146,7 @@ kernel.elf	ffffffc08022625c	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loop
 kernel.elf	ffffffc080226680	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	ksys_thread_destroyall+0x15c
 kernel.elf	ffffffc080226794	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	ksys_thread_destroyall+0x270
 kernel.elf	ffffffc0802269d4	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	ksys_thread_detach+0x68
+kernel.elf	ffffffc080226a34	0	kernel/sched/thread.c:20	docs/wcet/loops.md	A-LRSC	Asserted	loop	-	ksys_thread_detach+0xc8
 kernel.elf	ffffffc080226b0c	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	ksys_thread_detach+0x1a0
 kernel.elf	ffffffc080226f04	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	ksys_thread_join+0x8c
 kernel.elf	ffffffc080228bbc	threads	kernel/sync/wait.c:964	docs/wcet/loops.md	A-THREADS	Asserted	loop	-	sync_enqueue+0x10
@@ -408,6 +411,8 @@ kernel.elf	ffffffc08025c1e8	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loop
 kernel.elf	ffffffc08025c2f4	0	kernel/ext/process.c:33	docs/wcet/loops.md	A-LRSC	Asserted	loop	-	process_pin+0x30
 kernel.elf	ffffffc08025c2fc	0	kernel/ext/process.c:33	docs/wcet/loops.md	A-LRSC	Asserted	within:ffffffc08025c2f4	-	process_pin+0x38
 kernel.elf	ffffffc08025c458	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	kext_process_create+0xd8
+kernel.elf	ffffffc08025cb14	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	kext_process_create+0x794
+kernel.elf	ffffffc08025cb70	RLIM_NLIMITS	kernel/ext/process.c:260	docs/wcet/loops.md	E-CONST	Asserted	loop	-	kext_process_create+0x7f0
 kernel.elf	ffffffc08025cd20	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	kext_process_create+0x9a0
 kernel.elf	ffffffc08025d210	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	kext_process_destroyall+0xd8
 kernel.elf	ffffffc08025d730	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	kext_process_destroy+0x5c
@@ -452,7 +457,10 @@ kernel.elf	ffffffc080266c54	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loop
 kernel.elf	ffffffc080266d4c	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	exit_destroy_threads+0x2f4
 kernel.elf	ffffffc080266ee4	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	exit_destroy_threads+0x48c
 kernel.elf	ffffffc080267c90	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	ext_vaddrinfo+0x15c
+kernel.elf	ffffffc080267ff8	3	kernel/ext/manipulate.c:175	docs/wcet/loops.md	E-CONST	Asserted	loop	-	pte_range_snapshot+0xa4
 kernel.elf	ffffffc08026810c	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	pte_range_snapshot+0x1b8
+kernel.elf	ffffffc0802682c4	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	pte_span_snapshot+0x48
+kernel.elf	ffffffc0802683d4	_PTE_SPAN_KINDS	kernel/ext/manipulate.c:205	docs/wcet/loops.md	E-CONST	Asserted	loop	-	pte_span_snapshot+0x158
 kernel.elf	ffffffc080268958	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	ksys_manipulate+0x3c4
 kernel.elf	ffffffc080268f24	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	load_join+0x8c
 kernel.elf	ffffffc080269060	0	arch/riscv/include/ticket-lock.h:15	docs/wcet/loops.md	A-ONE-HART	Asserted	loop	-	load_leave+0x34

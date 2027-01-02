@@ -2,6 +2,9 @@
 # no value, so what needs it has no bound:
 #   pa_blocks (*): sysram blocks of the board; pa_init prints the number at boot
 load	name	value	source	evidence_id
+*	IRQOFF_BUCKETS	40	kernel/core/globals.c:88 IRQOFF_BUCKETS	-
+*	RLIM_NLIMITS	10	include/sys/resource.h:35 RLIM_NLIMITS	-
+*	_PTE_SPAN_KINDS	6	internal/include/sys/rtmux-core.h:467 _PTE_SPAN_KINDS	-
 *	robust_held	2	confirmed, docs/wcet/params-proposed.md; servers/roottask/path/devtext.c:803: the two such mutexes of roottask	-
 *	thread_slots	93	confirmed, docs/wcet/params-proposed.md; kernel/object/vector.c:230: how far the thread vector of roottask grows for 79 threads	-
 *	_TRACE_MAX_INT_NUM	256	internal/include/sys/trace.h:296 _TRACE_MAX_INT_NUM	-
