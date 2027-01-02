@@ -11,6 +11,8 @@
 # run.sh takes nothing from a later build into the manifest.
 # All of them must come from one compiler, or a comparison of two systems would also
 # be one of two compilers.
+# Every configuration is checked before the first is copied: a refusal leaves the card
+# and both images.tsv as they were.
 # mksd.sh must have prepared the card: fip.bin and uEnv.txt come from it.
 set -eu
 
@@ -58,13 +60,10 @@ for d in "$images"/*/; do
     with=$(sed -n 's/^compiler=//p' "$d/build.txt" 2>/dev/null) || with=
     [ -n "$with" ] || die "$d/build.txt names no compiler; build $c again"
     [ "$with" = "${compiler:=$with}" ] || die "$c was built with $with, others with $compiler"
-    mkdir -p "$mount/$c"
     for f in "$d"/*.bin "$d"/initramfs.cpio; do
         [ -f "$f" ] || continue
         b=${f##*/}
         case $b in initramfs.cpio) load=0x88000000 ;; *) load=0x80200000 ;; esac
-        cmp -s "$f" "$mount/$c/$b" || cp "$f" "$mount/$c/$b"
-        cmp -s "$f" "$mount/$c/$b" || die "$mount/$c/$b differs after the copy"
         id=
         case $c in
         TX*)
@@ -79,6 +78,12 @@ for d in "$images"/*/; do
     n=$((n + 1))
 done
 [ $n -gt 0 ] || die "$images holds no board configuration"
+while IFS="$(printf '\t')" read -r c b _; do
+    case $c in config | -) continue ;; esac
+    mkdir -p "$mount/$c"
+    cmp -s "$images/$b" "$mount/$b" || cp "$images/$b" "$mount/$b"
+    cmp -s "$images/$b" "$mount/$b" || die "$mount/$b differs after the copy"
+done <"$tsv"
 cp "$tsv" "$images/images.tsv"
 cp "$tsv" "$mount/images.tsv"
 sync

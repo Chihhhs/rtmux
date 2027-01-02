@@ -215,6 +215,42 @@ pte("part of a page", 1, "whole pages", put(4, 3, "0x800"))
 pte("overlap", 1, "overlaps", put(1, 3, "0x2000"))
 pte("global in one root", 1, "not in every root", put(3, 5, "VR-X-GAD"))
 pte("user page of two modules", 1, "user page of root 1 too", put(20, 5, "VRW-U-AD"))
+def kernel_page(at, flags):
+    """One more page of the resident, global and so in every root."""
+    return lambda rows: rows.extend([r, hex(at), hex(at), "0x1000", 0, flags, "0xe"] for r in (0, 1, 2))
+
+
+def to_user(rows):
+    """sed 's/VRW--GAD/VRW-UGAD/' on a log: the resident's data and devices."""
+    for r in rows:
+        r[5] = r[5].replace("VRW--GAD", "VRW-UGAD")
+
+
+NO_MODULE = "a user page that no module may have"
+pte("resident data for user mode", 1, "0x80202000 VRW-UGAD is " + NO_MODULE, to_user)
+pte("resident data for user mode, QEMU", 1, "0x80202000 VRW-UGAD is " + NO_MODULE, to_user,
+    virt=True, args=("--virt",))
+pte("resident data for one module", 1, "root 1 0x80202000 VRW-U-AD is " + NO_MODULE, put(10, 5, "VRW-U-AD"))
+pte("devices for one module", 1, "root 1 0x200c000000 VRW-U-AD is " + NO_MODULE, put(15, 5, "VRW-U-AD"))
+pte("window of a module for the resident", 1, "root 0 0x84002000 VRW-U-AD is " + NO_MODULE, put(4, 5, "VRW-U-AD"))
+pte("only the window of the other module", 1, "root 1 0x84202000 VRW-U-AD is " + NO_MODULE,
+    lambda rows: [put(14, 5, "VRW-U-AD")(rows), put(22, 5, "VRW---AD")(rows)])
+pte("a part past the window", 1, "root 1 0x841ff000 VRW-U-AD is " + NO_MODULE, lambda rows: rows[12].__setitem__(
+    slice(1, 4), ["0x841ff000", "0x841ff000", "0x2000"]))
+pte("the last page of the window", 0, "", lambda rows: rows[12].__setitem__(slice(1, 3), ["0x841ff000"] * 2))
+pte("read-only page of a module", 0, "", put(12, 5, "VR--U-AD"))
+for bad in "VR-XUGAD", "VR--UGAD", "VRW-UGAD":
+    pte(f"user entry page {bad}", 1, f"0x80201000 {bad} is " + NO_MODULE,
+        lambda rows, bad=bad: [put(i, 5, bad)(rows) for i in (1, 9, 17)])
+pte("user entry page of two pages", 1, "0x80201000 V--XUGAD is " + NO_MODULE, lambda rows: [
+    put(i, 1 + j, x)(rows) for i in (1, 9, 17) for j, x in enumerate(("0x80201000", "0x80201000", "0x2000"))])
+pte("a second user entry page", 1, "0x8020a000 V--XUGAD is " + NO_MODULE, kernel_page(0x8020a000, "V--XUGAD"))
+pte("a page of text for user mode instead of the entry", 1, "0x80200000 V--XUGAD is " + NO_MODULE,
+    lambda rows: [put(i, 5, "V--XUGAD")(rows) or put(i + 1, 5, "VR-X-GAD")(rows) for i in (0, 8, 16)])
+pte("execute-only page of a module", 1, "0x84000000 V--XU-AD is " + NO_MODULE, put(11, 5, "V--XU-AD"))
+pte("user entry page outside the resident", 1, "0x84400000 V--XUGAD is " + NO_MODULE,
+    kernel_page(0x84400000, "V--XUGAD"))
+pte("one more page of the resident", 0, "", kernel_page(0x8020a000, "VR---GAD"))
 pte("cut line", 2, "cannot read", lambda rows: rows[3].pop())
 pte("one root", 2, "the roots [0]", lambda rows: rows.__delitem__(slice(8, None)))
 pte("a failed run", 2, "did not run once and pass", verdict="FAIL")

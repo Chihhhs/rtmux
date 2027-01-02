@@ -20,6 +20,11 @@ keep these rules, or nothing is written:
     no such bits: they have to be 0
   - no two mappings of a root overlap, and a global one is in every root
   - a user page belongs to one root alone, except for global ones
+  - a user page is in the 2 MiB window of its root's module, window n - 1 for root n,
+    and not global: text, read-only data, or data and stacks. Outside there is one
+    alone, the page of _txm_module_manager_user_mode_entry: 4 KiB that user mode can
+    execute and neither read nor write, where resident.ld puts it, right after the
+    resident's text and before its data. The resident's root has no other
 
 Exit 0 written; 1 a mapping breaks a rule; 2 the log is not of a passed
 txm-context run of TXM, or holds a PTE line that cannot be read.
@@ -33,6 +38,9 @@ COLUMNS = ("root", "va", "pa", "size", "level", "flags", "attribute", "type")
 LINE = re.compile(r"PTE\t(\d+)\t0x([0-9a-f]+)\t0x([0-9a-f]+)\t0x([0-9a-f]+)\t([012])\t"
                   r"([V-][R-][W-][X-][U-][G-][A-][D-])\t0x([0-9a-f]+)")
 DRAM, ALIAS = 0x80000000, 0x2000000000
+# Of the ThreadX example: the image of the resident ends before the module windows
+# begin (resident.ld), TXM_MODULES_START, _COUNT and TXM_MODULE_WINDOW_SIZE.
+RESIDENT, MODULES, COUNT, WINDOW = 0x80200000, 0x84000000, 2, 0x200000
 # PTE bits 63 to 59, as the log has them: SO, C, B, SH, Sec.
 TYPES = {"memory": 0b01110, "device": 0b10010}
 
@@ -76,8 +84,37 @@ def overlap(a, b):
     return a["va"] < b["va"] + b["size"] and b["va"] < a["va"] + a["size"]
 
 
-def problems(rows, virt):
-    """What breaks a rule, as (mapping, why)."""
+def is_user_entry(r, rows):
+    """Whether r lies as resident.ld puts the page of the user mode entry."""
+    if r["flags"] != "V--XUGAD" or r["level"] or r["size"] != 4096:
+        return False
+    at = {s["va"]: s for s in rows if s["root"] == r["root"]}
+    va = RESIDENT
+    while va < r["va"] and va in at and at[va]["flags"] == "VR-X-GAD":
+        va += at[va]["size"]
+    after = at.get(r["va"] + r["size"])
+    return va == r["va"] and va > RESIDENT and after is not None and \
+        after["flags"] in ("VR---GAD", "VRW--GAD")
+
+
+def user_problem(r, rows, given, entry):
+    """What is wrong with a user page, or None. given, entry: see problems()."""
+    if is_user_entry(r, rows) and entry in (None, r["va"]):
+        return None
+    window = MODULES + (r["root"] - 1) * WINDOW
+    if 1 <= r["root"] <= COUNT:
+        if window <= r["va"] and r["va"] + r["size"] <= window + WINDOW and \
+                r["flags"] in ("VR-XU-AD", "VR--U-AD", "VRW-U-AD"):
+            return None
+        if r["level"] == 0 and r["size"] == 4096 and r["flags"] in given.get(r["va"], ()):
+            return None
+    return "is a user page that no module may have"
+
+
+def problems(rows, virt, given={}, entry=None):
+    """What breaks a rule, as (mapping, why). given: {address: flags} of the single pages
+    that the resident gave to the module beside its window. entry: the address of the
+    user mode entry from the resident's ELF file, where the caller has it."""
     for r in rows:
         f, page = r["flags"], 4096 << 9 * r["level"]
         if not r["size"] or (r["va"] | r["pa"] | r["size"]) % page:
@@ -88,6 +125,9 @@ def problems(rows, virt):
             yield r, "is writable and executable"
         if r["va"] != r["pa"] and (r["type"] == "memory" or r["va"] != r["pa"] + ALIAS):
             yield r, "is at another address"
+        why = "U" in f and user_problem(r, rows, given, entry)
+        if why:
+            yield r, why
         want = 0 if virt else TYPES[r["type"]]
         if r["attribute"] != want:
             yield r, f"has the attribute {r['attribute']:#x}, {r['type']} needs {want:#x}"
