@@ -13,6 +13,7 @@ import base64
 import binascii
 import csv
 import hashlib
+import importlib.util
 import os
 import shutil
 import struct
@@ -440,6 +441,101 @@ def validate(sha):
        {r["verdict"] for r in get("v.tsv")} == {"not compared"}, out)
 
 
+# ---- tables.py loaded_sha() and what gen-tables.py --check makes of it
+
+LOADED = """
+    .text
+    .globl start
+start:
+    li      a0, 1
+    ret
+    .section .rodata
+rounds: .dword 4
+    .asciz "{commit}"
+note: .asciz "at {commit}"
+    .data
+word: .dword 7
+    .bss
+    .space {room}
+    .section .note.test, "", @progbits
+    .ascii "{note}"
+"""
+
+
+def loaded():
+    spec = importlib.util.spec_from_file_location("gen_tables", f"{HERE}/gen-tables.py")
+    gen = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gen)
+    commit, other = "0123456789ab", "ba9876543210"
+
+    def build(where="a", text=0x10000, change=("", ""), debug="-g", **kw):
+        d = f"{tmp}/loaded-{where}"
+        os.makedirs(d, exist_ok=True)
+        with open(f"{d}/y.S", "w") as f:
+            f.write(LOADED.format(**{"commit": commit, "room": 64, "note": "x", **kw}).replace(*change))
+        subprocess.run([CC, "-march=rv64gc", "-mabi=lp64d", "-nostdlib", "-static", debug,
+                        f"-Wl,-Ttext={text:#x},-e,start,--no-relax,--build-id=none",
+                        "-o", "y.elf", f"{d}/y.S"], check=True, cwd=d)
+        with open(f"{d}/y.elf", "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest(), gen.t.loaded_sha(
+                f"{d}/y.elf", kw.get("commit", commit))
+
+    def table(sha, lsha, entry="10000"):
+        row = {c: "-" for c in gen.PATHS}
+        return gen.tsv(["made"], gen.PATHS, [{**row, "entry": entry, "sha256": sha,
+                                             "loaded_sha256": lsha}])
+    first = build()
+    same = {"another directory": dict(where="b"), "no debug information": dict(debug="-g0"),
+            "a section that is not loaded": dict(note="y")}
+    for name, kw in same.items():
+        x = build(**kw)
+        ck(f"loaded: {name}: another file, the same loaded parts",
+           x[0] != first[0] and x[1] == first[1], (first, x))
+        ck(f"loaded: {name}: --check says so", gen.compare(table(*first), table(*x)) == "loaded")
+    x = build(change=(f'.asciz "{commit}"\nnote', f'.asciz "{other}"\nnote'))
+    ck("loaded: a constant that is not this build's commit counts", x[1] != first[1])
+    plain = (f'note: .asciz "at {commit}"', "")
+    mine, its = build(change=plain), build(change=(f'note: .asciz "at {other}"', ""), commit=other)
+    ck("loaded: another commit: the same loaded parts", mine[0] != its[0] and mine[1] == its[1], (mine, its))
+    twice = [build(change=(plain[0], f'note: .asciz "{x}"'), commit=x)[1] for x in (commit, other)]
+    ck("loaded: the commit in two places counts", twice[0] != twice[1])
+    for name, a, b in (("writable data", "word: .dword 7", ".asciz"), ("code", "    ret", "ret\n.asciz")):
+        x = [build(change=(a, f'{b} "{c}"\n.balign 8\n'), commit=c)[1] for c in (commit, other)]
+        ck(f"loaded: the commit in {name} counts", x[0] != x[1])
+    ck("loaded: the commit inside a longer string counts", build(commit=other)[1] != first[1])
+    for name, kw in {
+            "an instruction": dict(change=("a0, 1", "a0, 2")),
+            "a constant": dict(change=("rounds: .dword 4", "rounds: .dword 5")),
+            "initialised data": dict(change=("word: .dword 7", "word: .dword 8")),
+            "the size of .bss": dict(room=128),
+            "an address": dict(text=0x20000)}.items():
+        x = build(**kw)
+        ck(f"loaded: {name} counts", x[1] != first[1], (first, x))
+        ck(f"loaded: {name}: --check fails", not gen.compare(table(*first), table(*x)))
+    ck("loaded: the same file", gen.compare(table(*first), table(*first)) == "equal")
+    ck("loaded: another address in the table: --check fails",
+       not gen.compare(table(*first), table(*first, entry="10004")))
+    ck("loaded: a table without the column: --check fails",
+       not gen.compare(table(*first).replace("\tloaded_sha256", ""), table(*first)))
+    with open(f"{tmp}/short.elf", "wb") as f:
+        with open(f"{tmp}/loaded-a/y.elf", "rb") as g:
+            f.write(g.read()[:200])
+    for path, what in ((f"{tmp}/short.elf", "a cut"), (f"{tmp}/loaded-a/y.S", "no")):
+        try:
+            gen.t.loaded_sha(path)
+            ck(f"loaded: {what} ELF file is refused", False)
+        except gen.t.Invalid:
+            ck(f"loaded: {what} ELF file is refused", True)
+    image = f"{tmp}/image"
+    os.makedirs(image)
+    got = [gen.commit_of(image)]
+    for rev in (commit + "0" * 28, commit + "0" * 28 + "-dirty", "none"):
+        with open(f"{image}/build.txt", "w") as f:
+            f.write(f"config=R0+i\nrtmux={rev}\n")
+        got.append(gen.commit_of(image))
+    ck("loaded: only a clean commit is looked for", got == ["", commit, "", ""], got)
+
+
 def main():
     try:
         subprocess.run([CC, "--version"], capture_output=True, check=True)
@@ -451,6 +547,7 @@ def main():
         sha = ipath()
         predict()
         validate(sha)
+        loaded()
     finally:
         shutil.rmtree(tmp)
     return failed

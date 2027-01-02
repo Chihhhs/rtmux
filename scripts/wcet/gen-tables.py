@@ -6,13 +6,20 @@
 """Generate the static input tables of ipath.py from one build (task M).
 
 usage: gen-tables.py --build <build dir> [--out docs/wcet] [--judgements paths.toml]
-                     [--check]
+                     [--check [--exact]]
 
 Writes paths.tsv, loops.tsv, excluded.tsv, indirect.tsv, params.tsv and loops.md. Addresses,
 hold exits, SHA-256 values and coverage counts come from the ELF files of <build
 dir> (build/milkv-duo); what a person has to judge is in paths.toml, keyed by
-function, source line and the text of that line. --check writes nothing and
-fails when a table differs from what would be written.
+function, source line and the text of that line.
+
+--check writes nothing and fails when a table differs from what would be written.
+One difference passes, with a note: the SHA-256 of an ELF file whose loaded_sha256
+is the same. That one covers all that the ELF puts in memory, so the tables have
+the right addresses and bounds, but they were made from another build of the same
+code: in another directory, or at another commit. ipath.py takes only the very
+file that sha256 names. Before bounds are computed for a measured image, generate
+the tables from that image; --check --exact then fails on any other file.
 
 The path search is that of ipath.py with unit costs: what it needs a bound or a
 target set for is what the tables have to give. No cycle number that this script
@@ -62,7 +69,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SIE = "sstatus"
 PATHS = ("config", "build", "path", "segment", "endpoint", "lock_class", "entry", "exit",
-         "elf", "sha256", "load", "irq", "symbol", "source")
+         "elf", "sha256", "loaded_sha256", "load", "irq", "symbol", "source")
 LOOPS = ("elf", "address", "bound", "source", "evidence_file", "evidence_id", "status",
          "kind", "paths", "symbol")
 EXCLUDED = ("elf", "address", "excluded", "source", "evidence_id", "status", "paths",
@@ -116,9 +123,10 @@ class Source:
 class Image:
     """An ELF with its source lines."""
 
-    def __init__(self, path):
+    def __init__(self, path, commit=""):
         self.path = path
         self.elf = ipath.Elf(path)
+        self.loaded = t.loaded_sha(path, commit)
         self.starts = sorted(self.elf.names)
         self.frames = {}
         self.targets = {}
@@ -640,7 +648,7 @@ class Tables:
             p = os.path.join(a.build, rel)
             if not os.path.exists(p):
                 raise t.Invalid(f"{p}: not built")
-            self.images[name] = Image(p)
+            self.images[name] = Image(p, commit_of(os.path.dirname(p)) if name == "kernel" else "")
         self.k = self.images["kernel"]
         self.data = self.k.data_symbols()
         self.assumed = {x["id"]: x for x in j["assumption"]}
@@ -1025,7 +1033,8 @@ class Tables:
         row = dict(config=self.j["build"]["config"], build=self.j["build"]["build"], **row)
         im = self.images.get(image)
         row.update(elf=os.path.relpath(im.path, self.out) if im else "-",
-                   sha256=im.elf.sha if im else "-")
+                   sha256=im.elf.sha if im else "-",
+                   loaded_sha256=im.loaded if im else "-")
         name = im.name(a) if im else "-"
         if im and len(im.elf.symbols[name.partition("+")[0]]) != 1:
             name = f"{a:x}"
@@ -1391,6 +1400,28 @@ def read_memory(path, addr, size):
     raise t.Failed(f"{path}: {addr:x} is in no segment")
 
 
+def commit_of(image):
+    """What scripts/gen-version.sh puts into a kernel, from the image's build.txt.
+
+    Empty when that is not a clean commit: the kernel then has to be the same file."""
+    try:
+        with open(os.path.join(image, "build.txt"), encoding="utf-8") as f:
+            m = re.search(r"^rtmux=([0-9a-f]{12})[0-9a-f]{28}$", f.read(), re.M)
+    except FileNotFoundError:
+        m = None
+    return m.group(1) if m else ""
+
+
+def compare(old, new):
+    """How paths.tsv relates to the one this build gives: "equal", "loaded" when only
+    the SHA-256 of files differs whose loaded parts are the same, or ""."""
+    if old == new:
+        return "equal"
+    i = PATHS.index("sha256")
+    a, b = ([x.split("\t") for x in text.split("\n")] for text in (old, new))
+    return "loaded" if [x[:i] + x[i + 1:] for x in a] == [x[:i] + x[i + 1:] for x in b] else ""
+
+
 def tsv(head, columns, rows):
     f = io.StringIO()
     for x in head:
@@ -1567,7 +1598,10 @@ def main():
     ap.add_argument("--out", default=os.path.join(ROOT, "docs/wcet"))
     ap.add_argument("--judgements", default=os.path.join(HERE, "paths.toml"))
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--exact", action="store_true")
     a = ap.parse_args()
+    if a.exact and not a.check:
+        ap.error("--exact goes with --check")
     try:
         with open(a.judgements, "rb") as f:
             j = tomllib.load(f)
@@ -1602,23 +1636,31 @@ def main():
                            for x, n, v, s, i in params if v is not None]),
         "loops.md": document(g, params, ind),
     }
-    stale = []
+    stale, same = [], "equal"
     for name, text in files.items():
         p = os.path.join(a.out, name)
         if a.check:
             try:
                 with open(p, encoding="utf-8") as f:
-                    same = f.read() == text
+                    old = f.read()
             except FileNotFoundError:
-                same = False
-            stale += [] if same else [name]
+                old = ""
+            if old == text:
+                continue
+            if name == "paths.tsv" and not a.exact and compare(old, text):
+                same = compare(old, text)
+            else:
+                stale.append(name)
         else:
             with open(p, "w", encoding="utf-8") as f:
                 f.write(text)
     if stale:
         raise t.Failed(f"not what this build gives: {', '.join(stale)}")
     print(f"gen-tables: {len(g.paths)} path rows, {len(g.rows)} loops, {len(ind)} indirect, "
-          f"{'equal' if a.check else 'written'}")
+          f"{same if a.check else 'written'}")
+    if same == "loaded":
+        print("gen-tables: paths.tsv is of another build of the same code. ipath.py will refuse "
+              "these files: generate the tables from the image that is measured")
     return 0
 
 
