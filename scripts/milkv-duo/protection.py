@@ -80,7 +80,10 @@ KINDS = {"mmio": "MMIO pages", "shared-object": "shared objects",
          "writable": "writable mappings", "service": "system services"}
 COLUMNS = ("config", "origin", "test", "kind", "item", "access", "address", "size", "result",
            "image_sha256", "source")
-WINDOW = 0x200000  # TXM_MODULE_WINDOW_SIZE
+SHARED = 0x84800000  # TXM_SHARED_PAGE
+IRQ_TEST = "interrupt-preemption"  # the one that raises the interrupt itself
+VIRT_IRQ_PAGE = 0x101000  # RTC_BASE of board-virt.h
+USER_ENTRY = "_txm_module_manager_user_mode_entry"
 DISPATCHER = "_txm_module_kernel_call_dispatcher"
 REQUEST = "_txm_module_application_request"
 REQUESTS = {1: "write", 2: "exit", 7: "event24"}  # requests.h of the ThreadX example
@@ -377,7 +380,7 @@ def reach_rows(found, base=None):
             if m["type"] == "device":
                 mine["mmio"].append((f"page {m['pa']:#x}", *row))
             elif base and "G" not in m["flags"] and not \
-                    base[test] <= m["va"] < base[test] + WINDOW:
+                    base[test] <= m["va"] < base[test] + txm_pte.WINDOW:
                 mine["shared-object"].append((f"memory {m['pa']:#x}", *row))
             elif "W" in m["flags"]:
                 mine["writable"].append(("memory", *row))
@@ -389,6 +392,35 @@ def reach_rows(found, base=None):
         for kind in KINDS:
             rows += [(test, kind, *x) for x in mine[kind] or [("-", "-", "-", "-", "none")]]
     return merged(rows)
+
+
+def irq_page(images, virt):
+    """The device page that resident.c gives to the interrupt test, or None: on the board
+    that of the GPIO of the wiring.h that the image was built with."""
+    if virt:
+        return VIRT_IRQ_PAGE
+    try:
+        with open(os.path.join(images, "wiring.h"), encoding="utf-8") as f:
+            m = re.search(r"^#define GPIO_BASE\s+0x([0-9a-fA-F]+)UL$", f.read(), re.M)
+    except OSError:
+        return None  # an unwired image has none
+    return int(m[1], 16) & ~0xfff if m else None
+
+
+def given(test, irq):
+    """The pages beside its window that a module of TXM may have: the shared page, which
+    the resident can give to read or to write, and for the interrupt test the page irq."""
+    pages = {SHARED: ("VR--U-AD", "VRW-U-AD")}
+    if test == IRQ_TEST and irq is not None:
+        pages[irq] = ("VRW-U-AD",)
+    return pages
+
+
+def entry_of(path):
+    m = re.search(rf"^([0-9a-f]+) [tTA] {USER_ENTRY}$", tool("nm", path), re.M)
+    if not m:
+        raise Invalid(f"{path}: no {USER_ENTRY}")
+    return int(m[1], 16)
 
 
 def table(a):
@@ -405,9 +437,11 @@ def table(a):
     reach = Run(a.txm_reach, "ThreadX", "TXM", a.origin, a.manifest, "txm-reach")
     reach.image(os.path.join(a.images, "txm-reach.bin"))
     found = reached(reach, False)
+    entry = entry_of(os.path.join(a.images, "tests/txm-reach.elf"))
+    irq = irq_page(a.images, a.origin == "qemu")
     for test, (maps, objects, _) in found.items():
         bad = [f"{r['va']:#x} {r['flags']} {why}"
-               for r, why in txm_pte.problems(maps, a.origin == "qemu")]
+               for r, why in txm_pte.problems(maps, a.origin == "qemu", given(test, irq), entry)]
         if bad or {m["root"] for m in maps} != {0, 1}:
             raise Invalid(f"{a.txm_reach}: tm-{test}: {'; '.join(bad) or 'not two roots'}")
         found[test] = maps, objects, mods[test][1]
