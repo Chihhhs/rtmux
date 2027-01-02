@@ -31,7 +31,8 @@ The cache model is pessimistic unless these are added:
 ```
 
 `cache.txt` is the output of `cache-fit.py` (task B). In `cache-model.tsv` every property is
-`unknown` now, so the options change nothing yet. For a short window the model can give a
+`unknown` now, so the options change nothing yet. [hw-properties.md](hw-properties.md) says how the
+board is asked for them. For a short window the model can give a
 little more than the pessimistic one, as it adds what an interruption evicts. Both are bounds.
 
 ## What a row of the output is

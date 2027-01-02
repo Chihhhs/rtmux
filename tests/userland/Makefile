@@ -155,6 +155,7 @@ INSTALL_BIN = syscall_testing \
               rt-latency/chan-load \
               rt-latency/tickless-active \
               rt-latency/cost-calib \
+              rt-latency/fetch-probe \
               rt-latency/timer-jitter \
               rt-latency/pi-inversion-xfail \
               rt-latency/lkl-gate \
