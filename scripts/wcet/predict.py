@@ -10,9 +10,11 @@ usage: predict.py --baseline baseline.tsv --plan plan.tsv --decomposition d.tsv
                   [--cycles-per-tick <n>] [--config R0]
        predict.py --check p.tsv --matrix matrix.tsv --config R1 --out verdict.tsv
 
-decomposition: load metric variant test component invocations cost; a key's
-components times their costs are the cycles of one operation (for a metric that
-counts something, the cost is 1). deltas: load metric variant test component
+decomposition: config load metric variant test component invocations cost; a
+key's components times their costs are the cycles of one operation (for a metric
+that counts something, the cost is 1). Only the rows of --config count, or those
+of its +i twin, which is the one that can be traced; it is an error when there
+are none, or both. deltas: load metric variant test component
 d_invocations cost source, where * stands for any key and cost is `-` (as before),
 a number, or calib:<class>.
 
@@ -64,7 +66,12 @@ def predict(a):
     for r in t.read(a.costs, ("class", "median")):
         costs[r["class"]] = max(costs.get(r["class"], 0), t.number(r["median"], r["class"]))
     parts = {}
-    for r in t.read(a.decomposition, KEY[:4] + ("component", "invocations", "cost")):
+    rows = t.read(a.decomposition, ("config",) + KEY[:4] + ("component", "invocations", "cost"))
+    twins = {r["config"] for r in rows} & {a.config, a.config + "+i"}
+    if len(twins) != 1:
+        raise t.Invalid(f"{a.decomposition} has {'both builds' if twins else 'no rows'} "
+                        f"of {a.config}")
+    for r in (r for r in rows if r["config"] in twins):
         what = f"{a.decomposition}: {r['component']}"
         mine = parts.setdefault(tuple(r[c] for c in KEY[:4]), {})
         if r["component"] in mine:

@@ -506,7 +506,8 @@ def report(a, ops):
             op, first = ops[test], traces[0]
             parts = [decompose(x, op) for x in traces]
             n = sum(p["operations"] for p in parts)
-            key = {"config": config, "load": a.load, "metric": "M1", "variant": "-", "test": test}
+            key = {"config": config, "load": a.load, "metric": "M1", "variant": "count",
+                   "test": test}
             total = 0
             for c in sorted({c for p in parts for c in p["cycles"]}):
                 cycles = sum(p["cycles"].get(c, 0) for p in parts) / n

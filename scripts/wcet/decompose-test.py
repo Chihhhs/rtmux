@@ -5,8 +5,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Test decompose.py with hand-made logs.
 
-Two rounds of the interrupt-preemption test and two of the cooperative test are
-written out event by event, with cycles that can be added up by hand. Every other
+Two rounds of the interrupt-preemption test, as TX and as TXM make them, and two
+of the cooperative test are written out event by event, with cycles that can be added up by hand. Every other
 case breaks one thing in them.
 """
 
@@ -25,9 +25,9 @@ tmp = tempfile.mkdtemp()
 failed = 0
 
 BEGIN, JOIN, END, ENTER, EXIT, OUT, IN = 1, 2, 3, 16, 17, 18, 19
-TRAP, SERVICE, SBI = 1, 2, 3
-T0, T1, REPORT = 0x1000, 0x2000, 0x3000     # the thread ids of the kernel
-TIMER, EXTERNAL = 0x8005, 0x8009
+TRAP, SERVICE, SBI, CHECK = 1, 2, 3, 5
+T0, T1, REPORT, IRQ = 0x1000, 0x2000, 0x3000, 0x4000    # the thread ids of the kernel
+TIMER, EXTERNAL, ECALL = 0x8005, 0x8009, 8
 
 
 def preemption(at, rid):
@@ -58,6 +58,41 @@ def preemption(at, rid):
 EXPECTED = {"thread": 190, "trap:s-external": 200, "service:resume": 100, "switch": 110,
             "service:suspend": 100, "trap:s-timer": 60, "sbi:set_timer": 40,
             "other-threads": 200}
+
+
+def modules(at, rid):
+    """The same round on TXM, 1000 cycles; the handler is a thread of the module.
+
+    Three requests are three traps, each with the dispatcher in it and the checks
+    and the service in that. Two threads come back into a request that they made
+    in the round before.
+    """
+    waits = (TRAP, SERVICE, SERVICE)
+    return ([(at, BEGIN, rid, 1), (at + 360, JOIN, rid, 8), (at + 650, JOIN, rid, 0),
+             (at + 900, JOIN, rid, 1), (at + 1000, END, rid, 1)],
+            [(at + s, *e) for s, *e in (
+                (100, ENTER, T1, TRAP, EXTERNAL),
+                (150, ENTER, T1, SERVICE, 4), (200, EXIT, T1, SERVICE, 4),
+                (250, EXIT, T1, TRAP, EXTERNAL), (250, OUT, T1),
+                (300, IN, IRQ, waits), (320, EXIT, IRQ, SERVICE, 5),
+                (330, EXIT, IRQ, SERVICE, 6), (350, EXIT, IRQ, TRAP, ECALL),
+                (400, ENTER, IRQ, TRAP, ECALL), (420, ENTER, IRQ, SERVICE, 6),
+                (430, ENTER, IRQ, CHECK, 1), (460, EXIT, IRQ, CHECK, 1),
+                (470, ENTER, IRQ, SERVICE, 1), (500, EXIT, IRQ, SERVICE, 1),
+                (510, EXIT, IRQ, SERVICE, 6), (520, EXIT, IRQ, TRAP, ECALL),
+                (540, ENTER, IRQ, TRAP, ECALL), (550, ENTER, IRQ, SERVICE, 6),
+                (560, ENTER, IRQ, SERVICE, 5), (580, OUT, IRQ),
+                (600, IN, T0, waits), (610, EXIT, T0, SERVICE, 2),
+                (620, EXIT, T0, SERVICE, 6), (630, EXIT, T0, TRAP, ECALL),
+                (700, ENTER, T0, TRAP, ECALL), (720, ENTER, T0, SERVICE, 6),
+                (740, ENTER, T0, CHECK, 1), (760, EXIT, T0, CHECK, 1),
+                (770, ENTER, T0, SERVICE, 2), (800, OUT, T0), (850, IN, T1, ()))])
+
+
+# 100 + 50 + 20 + 70 + 150; 10 + 10 + 10 + 10 + 10 + 10 + 20 + 10; 20 + 20 + 10 + 10 + 10 + 20
+MODULES = {"thread": 390, "service:module_dispatch": 90, "trap:ecall-u": 90,
+           "trap:s-external": 100, "service:put": 50, "service:get": 40, "service:resume": 30,
+           "service:suspend": 40, "check:object": 50, "switch": 120}
 
 
 def cooperative(at, rid):
@@ -102,6 +137,9 @@ def log(test, op, kernel, totals, *, board="virt", every=1, sampled=None, rounds
             f"TRACE run system=TX board={board} clock=cycle mode=tm-{test}",
             "TRACE name class=2 detail=1 name=resume", "TRACE name class=2 detail=2 name=suspend",
             "TRACE name class=2 detail=3 name=relinquish",
+            "TRACE name class=2 detail=4 name=put", "TRACE name class=2 detail=5 name=get",
+            "TRACE name class=2 detail=6 name=module_dispatch",
+            "TRACE name class=5 detail=1 name=object",
             "TRACE name class=3 detail=1 name=set_timer"]
     for name, records, lost, bad in streams:
         out.append(f"TRACE stream name={name} hart=0 records={len(records)} capacity=4096 "
@@ -126,9 +164,9 @@ def rounds_of(make, period, ids=(65, 66)):
     return op, kernel
 
 
-def preemption_log(change=None, **kw):
+def preemption_log(change=None, make=preemption, **kw):
     """The log of two good rounds, after change(op, kernel) on the records."""
-    op, kernel = rounds_of(preemption, kw.pop("period", 1000), kw.pop("ids", (65, 66)))
+    op, kernel = rounds_of(make, kw.pop("period", 1000), kw.pop("ids", (65, 66)))
     kernel = encode(kernel)
     if change:
         change(op, kernel)
@@ -167,6 +205,11 @@ def table(name="d.tsv"):
         return list(csv.DictReader(f, delimiter="\t"))
 
 
+def metrics():
+    with open(f"{HERE}/../milkv-duo/metrics.tsv", newline="") as f:
+        return list(csv.DictReader((x for x in f if x[0] != "#"), delimiter="\t"))
+
+
 def good():
     case("a whole trace", 0, "unverified", preemption_log())
     got = {r["component"]: round(float(r["invocations"]) * float(r["cost"]), 2) for r in table()}
@@ -180,6 +223,17 @@ def good():
     s = table("d-summary.tsv")[0]
     check("kernel entries: two traps and a suspend, not the resume in the handler",
           s["kernel_entries_per_op"] == "3" and s["cycles_per_op"] == "1000", s)
+    planned = {(m, v) for r in metrics() for m in [r["metric"]] for v in r["variant"].split(",")}
+    check("metrics.tsv has the metric and the variant, or predict.py would find no key",
+          {(r["metric"], r["variant"]) for r in table()} <= planned, table()[0])
+    case("a whole trace of the modules", 0, "TXM interrupt-preemption",
+         preemption_log(make=modules, config="TXM+t"))
+    got = {r["component"]: round(float(r["invocations"]) * float(r["cost"]), 2) for r in table()}
+    check("requests, dispatcher, checks and services", got == MODULES and
+          sum(got.values()) == 1000, got)
+    s = table("d-summary.tsv")[0]
+    check("kernel entries: three requests and a trap, not what is inside them",
+          (s["config"], s["kernel_entries_per_op"]) == ("TXM", "4"), s)
     op, kernel = rounds_of(cooperative, 520)
     case("a service that was entered before the round", 0, "",
          log("cooperative", op, encode(kernel), [500]), test="cooperative")
@@ -209,6 +263,10 @@ def unbalanced():
         kind = {ENTER: "enter", EXIT: "exit", OUT: "switch out", IN: "switch in"}[e[1]]
         case(f"kernel record {i} is missing, {kind}", 1, "unbalanced stack",
              preemption_log(lambda _, k, i=i: k.pop(i)))
+    for i, e in enumerate(modules(0, 0)[1]):
+        kind = {ENTER: "enter", EXIT: "exit", OUT: "switch out", IN: "switch in"}[e[1]]
+        case(f"modules: kernel record {i} is missing, {kind}", 1, "unbalanced stack",
+             preemption_log(lambda _, k, i=i: k.pop(i), make=modules))
 
     def other(field, value, i):
         def change(_, k):

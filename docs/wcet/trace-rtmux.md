@@ -2,8 +2,8 @@
 
 For whoever writes `kernel/core/tm-trace.c` and `kernel/include/tm-trace.h`. The
 format is in `trace-format.md`; `tm-trace.c` in the `milkv-duo256m` example of the
-ThreadX tree is a working writer, about 310 lines. Nothing of this exists in the
-kernel yet.
+ThreadX tree is a working writer, about 410 lines with what only the modules need
+(`TM_TRACE_MODULES`). Nothing of this exists in the kernel yet.
 
 ## Kernel stream
 

@@ -286,10 +286,17 @@ def predict():
     put("plan", "config load metric variant test build applicable",
         *[r[:6] + ("yes",) for r in base], ("R0", "L1", "M1", "-", "-", "-", "no"))
     put("calib", "class median", ("fast", 40), ("fast", 50))
-    put("decomp", "load metric variant test component invocations cost",
-        ("L0", "M1", "count", "message", "lock", 4, 100), ("L0", "M1", "count", "message", "rest", 1, 600),
-        ("L0", "M1", "count", "basic", "body", 1, 100), ("L0", "M5", "sem", "pair", "lock", 2, 100),
-        ("L0", "M7", "spin", "count", "tick", 60, 1))
+    parts = [("L0", "M1", "count", "message", "lock", 4, 100),
+             ("L0", "M1", "count", "message", "rest", 1, 600),
+             ("L0", "M1", "count", "basic", "body", 1, 100),
+             ("L0", "M5", "sem", "pair", "lock", 2, 100), ("L0", "M7", "spin", "count", "tick", 60, 1)]
+
+    def decomp(*configs):
+        """The same rows for each, and a part that only TXM has."""
+        put("decomp", "config load metric variant test component invocations cost",
+            ("TXM", "L0", "M1", "count", "message", "check:object", 2, 500),
+            *[(c, *r) for c in configs for r in parts])
+    decomp("R0")
     d = "load metric variant test component d_invocations cost source"
     go = ["predict.py", "--baseline", "base", "--plan", "plan", "--decomposition", "decomp",
           "--costs", "calib", "--deltas", "deltas", "--out", "pred.tsv"]
@@ -304,6 +311,18 @@ def predict():
        [("1250", "change"), ("800", "change"), ("0", "zero"), ("5000", "unchanged"),
         ("NA", "unchanged")], (out, p))
     ck("predict: every applicable key has a row", len(p) == 5)
+
+    # With the 1000 cycles of TXM's part it would be 1000 * 2000 / 1800 = 1111.
+    decomp("TXM", "R0+i")
+    rc, out = run(*go)
+    ck("predict: the rows of other configurations are left out, and +i is R0", rc == 0 and [
+        r["predicted"] for r in get("pred.tsv") if r["test"] == "message"] == ["1250"], out)
+    for name, configs, message in (("only other configurations", ("TXM", "R1+i"), "no rows of R0"),
+                                   ("both builds", ("R0", "R0+i"), "both builds of R0")):
+        decomp(*configs)
+        rc, out = run(*go)
+        ck(f"predict: a decomposition of {name}: exit 2", rc == 2 and message in out, out)
+    decomp("R0")
 
     def seen(message=1240, pair=790, count=0, basic=5005):
         v = {"message": message, "pair": pair, "count": count, "basic": basic, "cycles": "NA"}

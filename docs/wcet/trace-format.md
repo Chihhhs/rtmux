@@ -1,8 +1,9 @@
 # Trace format of the decomposition (task L)
 
 One format for `TX`, `TXM` and RTMux. `scripts/wcet/decompose.py` reads it and
-splits the cycles of an operation into parts. So far only `TX` writes it, and only
-for M1. The last sections say what the others add.
+splits the cycles of an operation into parts. So far `TX` and `TXM` write it, and
+only for M1. The last sections say what `TXM` does in its own way and what the
+others add.
 
 The record and its numbers are defined in
 `ports/common/c906/tm-operation.h` of the Thread-Metric tree (`TM_ROOT`).
@@ -33,8 +34,9 @@ fills it twice, so both show up in the ids.
 id is a multiple of N, after 64 rounds of warm-up. `--trace-ops=M` (default 1,024)
 ends the trace after M rounds. The trace is therefore a window of the run and not
 all of it: at N = 1 the preemptive test makes about 770 bytes of kernel records a
-round, and 30 s of that do not fit into the board. On ThreadX the arguments go into
-`tx.run=`, as in `tx.run=tm-message,--sample-every=4`.
+round, 1,900 on `TXM`, and 30 s of that do not fit into the board. On ThreadX the
+arguments go into `tx.run=`, as in `tx.run=tm-message,--sample-every=4`. The traced
+image of `TXM` refuses `tm-all`: a log holds one trace.
 
 Sampling N rounds apart makes the run as a whole faster. It does not make the
 traced rounds cheaper, and the tracer keeps the open frames (below) at all times,
@@ -84,6 +86,7 @@ falls outside is ignored.
 |---|---|---|---|
 | operation | 12,288 | 288 KiB | 7,168, cooperative |
 | kernel, `TX` | 43,690 | 1 MiB | about 32,800, preemptive |
+| kernel, `TXM` | 131,072 | 3 MiB | about 82,200, preemptive |
 
 A buffer does not wrap. An event that finds it full is counted in `dropped` and
 lost, and the test runs on. The image then prints `CASE trace-dropped FAIL` and
@@ -175,17 +178,39 @@ Two more are judged only for `board=c906`, and printed as `unverified` for `virt
 - **The traced median is within 5 % of the untraced one.** The window per count,
   median over the boots, against time per count of the `--untraced` intervals.
 
-## Extensions
+## The modules (`TXM`)
 
-**`TXM` (slice 2).** The kernel stream comes from the resident, with the same hooks.
-`tm-operation.c` is linked into the module. The module needs `cycle` in U-mode
-(`TXM_USER_COUNTERS=3`, in the traced build only), and hands the address of its
-gate to the resident in a request at the start. The functions `tm_trace_*` of
-`tm-operation.h` become module requests; `tm_trace_read` copies in blocks for that
-reason. The `ecall` is a trap frame (`detail` 8), the dispatcher a service frame in
-it, and the argument checks a class 5 frame in that. The handler of the interrupt
-test is a thread there, which needs no change: whether a context is in a trap is
-taken from the trace.
+The kernel stream comes from the resident, with the hooks of `TX`, and
+`tm-operation.c` is linked into the module. What differs:
+
+- **A module request is a trap frame** (`detail` 8). In it is the dispatcher, a
+  service frame named `module_dispatch`, and in that are first the argument checks
+  and then the service itself, under the name that it has on `TX`. So
+  `service:tx_queue_send` is the same code in both systems, and a request costs
+  `trap:ecall-u`, `service:module_dispatch` and `check:*` on top of it.
+- **The checks** are two functions of the module manager, `check:object` (is it a
+  live object of this type) and `check:buffer` (may the module use this memory). A
+  comparison that a dispatcher makes in line, such as that of a thread's owner, is
+  in the dispatcher.
+- **Where the stamps are.** The entry is stamped after one store in the vector. The
+  record of a request is made before interrupts are enabled again, or one of them
+  would come first. Its exit is stamped with all but `sp` loaded. A change of the
+  address space is in `switch`.
+- **The handler** of the interrupt test is a thread of the module, which the
+  resident's handler wakes with `tx_semaphore_put`. Whether a context is in a trap
+  is taken from the trace, so this needs no rule of its own.
+- **The gate** is in a user page of the module, whose address the module hands over
+  at the start. An interrupt that comes in user mode has `SUM` clear and could not
+  read it, so the tracer sets `SUM` for that one load. Both page tables map the
+  page. The resident forgets the address before it unloads the module.
+- **The functions `tm_trace_*`** of `tm-operation.h` are requests to the resident,
+  which checks every address and length. A request that is refused ends the test
+  with `CASE trace-request FAIL`.
+- **`cycle`** can be read in U-mode in the traced image only
+  (`TXM_USER_COUNTERS=3`). The trace also adds a word to `TX_THREAD`, so that
+  modules and a resident of which only one is traced do not work together.
+
+## Extensions
 
 **RTMux.** See `trace-rtmux.md`.
 
@@ -196,8 +221,9 @@ timer interrupt. They need rows in `operations.tsv` with a metric and a variant
 column, and a `metric` in the `TRACE run` line; without one it is M1.
 `matrix.py --trace` passes `--sample-every` on and keeps the densities apart, as
 `decompose.py` refuses boots of one test that differ in it.
-`predict.py` has to pick the rows of its `--config`, which it does not do yet, as
-soon as the table holds more than one system.
+
+`predict.py` takes the rows of its `--config` from the table. For RTMux those are
+the rows of the `+i` twin, the only build that can be traced.
 
 **More harts.** A stream names its hart, and there would be one kernel stream for
 each. Merging them is not defined.
