@@ -874,7 +874,7 @@ fi
 # holds the fixture's arguments.
 case "$rtmux_run" in
 counter-calib|cache-probe|gpio-loopback|sem-pair|lock-probe|chan-load|\
-tickless-active|ipc-payload32|wake-rows|cost-calib)
+tickless-active|ipc-payload32|wake-rows|cost-calib|fetch-probe)
     case "$rtmux_run" in
     gpio-loopback|chan-load|cost-calib)
         /sbin/logger

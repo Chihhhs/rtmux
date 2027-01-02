@@ -83,7 +83,7 @@ first instruction of the vector. It would be added once to `trap` of M2 and once
 | Value | From | Without it |
 | --- | --- | --- |
 | `cache.txt`: `line_bytes`, `R0.icache_size`, `R0.icache_ways`, `R0.icache_sets` | task B | every fetch misses |
-| the seven properties in `cache-model.tsv`, each with its evidence | task B; `time_untrapped` from `csr:time` against `csr:cycle` | the fetch rule that needs the property is off |
+| the seven properties in `cache-model.tsv`, each with its evidence | task B, [hw-properties.md](hw-properties.md); `csr:time` against `csr:cycle` is a cross-check of `time_untrapped` | the fetch rule that needs the property is off |
 | `pa_blocks`, from `pa_init: <n> sysram blocks` of a boot with `-v` | any boot log | windows of the page allocator have no bound |
 | the core clock in the measured runs | the `cycles_per_sec` of the board, with its log | the tick periods of `params.tsv` are cycles at 1 GHz (`docs/milkv-duo.md:4`); at a lower clock a period has fewer cycles |
 | that on the C906B an `sc` after its `lr` succeeds with interrupts off (`A-LRSC`) | T-Head documentation or a test on the board | every bound and covered window that lists `A-LRSC` rests on an unconfirmed property |

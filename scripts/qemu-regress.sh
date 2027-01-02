@@ -2176,7 +2176,7 @@ fi
 # anchored suite marker).
 PASS_GREP=-F
 case "$MODE" in
-    syscall-testing|posix-cap-boundary|least-privilege-manifest|boot-manifest|loader-negative|rt-check|pi-inversion-xfail|rcu-lookup-measure|revoke-stress|smp-invariants|interactive-smoke|ipc-roundtrip|ipc-priority-donation|irq-notify|irq-notify-suppress|gpio-latency|counter-calib|cache-probe|gpio-loopback|chan-load|cost-calib|ipc-payload32|lock-probe|sem-pair|tickless-active|wake-rows|rt-board|tm-basic|tm-capacity|tm-cooperative|tm-interrupt|tm-interrupt-preemption|tm-memory|tm-message|tm-port-test|tm-preemptive|tm-synchronization|fault-recovery|monotonic-time|rr-fairness|sporadic-budget|logger-restart|preempt-latency|mutex-wake|mutex-uncontended|icount-gate|ipc-contention|serial-unblock|shutdown-sync-wedge|leak-gate|spawn-storm|crash-storm|rt-abuse|rt-abuse-hog|soak)
+    syscall-testing|posix-cap-boundary|least-privilege-manifest|boot-manifest|loader-negative|rt-check|pi-inversion-xfail|rcu-lookup-measure|revoke-stress|smp-invariants|interactive-smoke|ipc-roundtrip|ipc-priority-donation|irq-notify|irq-notify-suppress|gpio-latency|counter-calib|cache-probe|gpio-loopback|chan-load|cost-calib|fetch-probe|ipc-payload32|lock-probe|sem-pair|tickless-active|wake-rows|rt-board|tm-basic|tm-capacity|tm-cooperative|tm-interrupt|tm-interrupt-preemption|tm-memory|tm-message|tm-port-test|tm-preemptive|tm-synchronization|fault-recovery|monotonic-time|rr-fairness|sporadic-budget|logger-restart|preempt-latency|mutex-wake|mutex-uncontended|icount-gate|ipc-contention|serial-unblock|shutdown-sync-wedge|leak-gate|spawn-storm|crash-storm|rt-abuse|rt-abuse-hog|soak)
         BEGIN_MARKER="RTMux ${MODE}: BEGIN"
         PASS_MARKER="RTMux ${MODE}: PASS"
         FAIL_MARKER="RTMux ${MODE}: FAIL"
