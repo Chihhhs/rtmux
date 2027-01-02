@@ -108,6 +108,8 @@ BOOTARGS=$bootargs FIXTURE_ARGS=$fixture python3 "$here/board-session.py" \
     ${wiring:+--wiring "$wiring"} \
     $([ $dry = 0 ] || echo --dry-run) || status=$?
 [ $dry = 0 ] || exit $status
+# Refused before the first boot: there is no run to record.
+[ -f "$out/boots.tsv" ] || exit $status
 
 # One manifest row per run, failed ones included.
 info=${IMAGES_TSV%/*}/$config/build.txt

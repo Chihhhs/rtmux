@@ -33,6 +33,8 @@ TM_TESTS = (
     "synchronization",
     "memory",
 )
+# The other two, which tm-all leaves out.
+TM_CHECKS = ("port-test", "capacity")
 PROMPT = "soph#"
 # Modes whose fixture takes the pins of task C as arguments. The ThreadX images
 # have them compiled in.
@@ -169,6 +171,16 @@ def read_wiring(path):
     return cmds, pins
 
 
+def threadx_image(images, cfg, mode):
+    """The row of images.tsv that a ThreadX mode boots, None when no image has it."""
+    if not mode.startswith("tm-"):
+        return images.get(f"{cfg}/{mode}.bin")
+    # TXM is one image that holds every Thread-Metric test as a module.
+    if cfg.startswith("TXM"):
+        return images.get(f"{cfg}/kernel.bin") if mode[3:] in TM_TESTS + TM_CHECKS else None
+    return images.get(f"{cfg}/tm_{mode[3:]}.bin")
+
+
 def boot(port, args, images, mode, bootargs, fixture, deadline):
     threadx = args.config.startswith("TX")
     system = "ThreadX" if threadx else "RTMux"
@@ -181,11 +193,7 @@ def boot(port, args, images, mode, bootargs, fixture, deadline):
         uboot(port, cmd, deadline)
 
     if threadx:
-        name = f"tm_{mode[3:]}.bin" if mode.startswith("tm-") else f"{mode}.bin"
-        # TXM is one image that holds every test as a module.
-        image = images.get(f"{cfg}/{name}") or images.get(f"{cfg}/kernel.bin")
-        if not image:
-            raise Incomplete(f"{cfg}/{name} is not in images.tsv")
+        image = threadx_image(images, cfg, mode)
         fatload(port, image, deadline)
         run = ",".join([mode] + bootargs + fixture)
         uboot(port, f"setenv bootargs tx.run={run}", deadline)
@@ -308,6 +316,12 @@ def main():
         random.Random(args.seed).shuffle(plan)
     else:
         plan = [args.mode] * args.boots
+    if args.config.startswith("TX"):
+        for m in sorted(set(plan)):
+            if not threadx_image(images, args.config, m):
+                print(f"run: no image of {args.config} in {args.images} has the mode {m}",
+                      file=sys.stderr)
+                return 2
     each = [BOOT_S + (310 if m.startswith("tm-") else 60) for m in plan]
     print(
         f"run: {len(plan)} boot(s) of {args.config}, about {seconds(sum(each))}, "
